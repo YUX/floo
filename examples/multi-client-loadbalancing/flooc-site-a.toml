@@ -1,14 +1,10 @@
-server = "YOUR_SERVER_IP:8443"
+server = "relay.example.com:8443"
 cipher = "aes256gcm"
-psk = "balancer-psk"
-token = "balancer-token"
+psk = "REPLACE_WITH_RANDOM_PSK"
+token = "REPLACE_WITH_RANDOM_TOKEN"
 
 [reverse_services]
-webcluster = "10.0.1.10:8080"  # Site A origin
+webcluster = "10.0.1.10:8080"
 
 [advanced]
-num_tunnels = 0  # Auto-match CPU cores
-pin_threads = true
-io_batch_bytes = 131072
-socket_buffer_size = 8388608
-reconnect_enabled = true
+num_tunnels = 1

@@ -1,0 +1,11 @@
+{
+  "x86_64-linux-gnu": "Linux x86_64 (glibc)",
+  "x86_64-linux-gnu-haswell": "Linux x86_64 (Haswell)",
+  "x86_64-linux-musl": "Linux x86_64 (musl)",
+  "aarch64-linux-gnu": "Linux ARM64",
+  "aarch64-linux-gnu-neoverse-n1": "Linux ARM64 (Neoverse N1)",
+  "aarch64-linux-gnu-rpi4": "Linux ARM64 (Raspberry Pi 4)",
+  "aarch64-macos-m1": "macOS Apple Silicon",
+  "x86_64-macos": "macOS Intel",
+  "x86_64-macos-haswell": "macOS Intel (Haswell)"
+}

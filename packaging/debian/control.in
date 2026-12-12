@@ -1,0 +1,13 @@
+Package: floo
+Version: @VERSION@-1
+Section: net
+Priority: optional
+Architecture: @ARCH@
+Maintainer: Floo contributors <YUX@users.noreply.github.com>
+Homepage: https://github.com/YUX/floo
+Depends: libc6
+Description: TCP and UDP tunneling client and server in Zig
+ Floo exposes multiple services through one or more encrypted tunnels.
+ It supports TCP forwarding in both directions, forward UDP, per-service
+ tokens for forward connections, SOCKS5 and HTTP CONNECT proxies.
+ This package provides flooc and floos.

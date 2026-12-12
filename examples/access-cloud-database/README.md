@@ -1,35 +1,22 @@
-# Access a Cloud Database Securely
+# Access a cloud database
 
-Forward PostgreSQL/MySQL/Redis traffic through Floo so the database only listens
-on localhost inside your VPS.
+Use Floo to reach a PostgreSQL instance that accepts connections only on
+the relay's loopback interface. This example keeps the database port off the
+public network.
 
-```
-Laptop (flooc) ──▶ localhost:5432 ──▶ encrypted tunnel ──▶ floos ──▶ DB :5432
-```
+1. Follow the [shared setup](../) to generate matching credentials and set
+   the relay hostname.
+2. On the database host, start `./floos floos.toml`. It routes `postgres` to
+   `127.0.0.1:5432`.
+3. On your workstation, start `./flooc flooc.toml`. If local port 5432 is
+   occupied, use `./flooc -l 15432 flooc.toml` and change the port in the
+   command below to 15432.
 
-## Files in this folder
+Connect from the workstation with the database's own credentials.
 
-- `floos.toml` – binds to `0.0.0.0:8443` and exposes `[services].postgres =
-  "127.0.0.1:5432"`
-- `flooc.toml` – listens on `127.0.0.1:5432` so local tools can connect
-
-## Quick start
-
-```bash
-# On the VPS that hosts the database
-./floos floos.toml
-
-# On your laptop/workstation
-./flooc flooc.toml
+```sh
 psql -h 127.0.0.1 -p 5432 -U dbuser dbname
 ```
 
-## Customisation ideas
-
-- Change `[services]` entries to point at different targets (e.g. Redis on 6379,
-  MongoDB on 27017). Run multiple flooc instances if you want separate local
-  ports.
-- Leave `num_tunnels = 0` so Floo auto-matches CPU cores; only set a manual value
-  when you need to cap or boost concurrency for specific workloads.
-  connections.
-- Increase `socket_buffer_size` for large result sets over high-latency links.
+Add another name in `[services]` on both peers to reach another database.
+Forward services can each have a [separate token](../../configs/).

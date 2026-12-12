@@ -1,44 +1,26 @@
-#!/bin/bash
-#
-# Build Snap package locally
-# Usage: ./build-snap.sh [VERSION]
-# Example: ./build-snap.sh 0.1.2
-
-set -e
-
-VERSION=${1:-$(grep -oP '\.version = "\K[^"]+' ../build.zig.zon)}
-
-echo "Building Snap package for Floo v${VERSION}..."
-echo ""
-
-# Check for snapcraft
-if ! command -v snapcraft &> /dev/null; then
-    echo "Error: snapcraft not found."
-    echo "Install with: sudo snap install snapcraft --classic"
-    exit 1
+#!/usr/bin/env bash
+# Stage a verified native archive for snapcraft, then build unless run by CI.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+version=${1:-$(awk -F'"' '/\.version =/ {print $2}' "$here/../build.zig.zon")}
+arch=$(dpkg --print-architecture)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+"$here/fetch-release.sh" "$version" "$arch" "$work"
+project="$here/build-snap"
+payload="$project/payload"
+doc="$payload/share/doc/floo"
+mkdir -p "$project"
+sed "s/^version:.*/version: '$version'/" "$here/snap/snapcraft.yaml" > "$project/snapcraft.yaml"
+install -Dm755 -t "$payload/bin" "$work/floos" "$work/flooc"
+install -Dm644 -t "$doc" "$work/README.md" "$work/LICENSE"
+install -Dm644 -t "$doc/examples" "$work"/configs/*.toml
+cat > "$payload/bin/run-server" <<'SCRIPT'
+#!/bin/sh
+exec "$SNAP/bin/floos" "$SNAP_COMMON/floos.toml"
+SCRIPT
+chmod 755 "$payload/bin/run-server"
+if [[ ${2:-} != --prepare-only ]]; then
+    cd "$project"
+    snapcraft
 fi
-
-# Update version in snapcraft.yaml
-cd snap
-sed -i.bak "s/^version:.*/version: '${VERSION}'/" snapcraft.yaml
-rm -f snapcraft.yaml.bak
-
-# Build snap
-echo "Building snap..."
-snapcraft
-
-SNAP_FILE="floo_${VERSION}_$(dpkg --print-architecture).snap"
-
-echo ""
-echo "=== Snap built successfully ==="
-echo "File: packaging/snap/${SNAP_FILE}"
-echo ""
-echo "To install locally:"
-echo "  sudo snap install ${SNAP_FILE} --dangerous"
-echo ""
-echo "To test:"
-echo "  floo.flooc --version"
-echo "  floo.floos --version"
-echo ""
-echo "To publish to Snap Store:"
-echo "  snapcraft upload ${SNAP_FILE} --release=stable"

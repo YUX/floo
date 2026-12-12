@@ -17,7 +17,7 @@
 
   --text-primary: #ffffff;
   --text-secondary: #a0a0b0;
-  --text-tertiary: #6b6b7b;
+  --text-tertiary: #9d9daf;
 
   --glow-cyan: 0 0 20px rgba(0, 243, 255, 0.5);
   --glow-pink: 0 0 20px rgba(255, 0, 110, 0.5);
@@ -83,4 +83,11 @@ pre code {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--accent-purple);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

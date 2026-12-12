@@ -3,9 +3,11 @@ const std = @import("std");
 /// Maximum ciphertext/plaintext size after the frame prefix.
 pub const MAX_FRAME_SIZE: u32 = 1 * 1024 * 1024;
 
+pub const TAG_SIZE = 16;
+
 /// Largest DATA payload (app bytes) that still fits in one frame after the
-/// 9-byte stream header and 16-byte AEAD tag. `io_batch_bytes` is clamped to this.
-pub const MAX_DATA_PAYLOAD: usize = MAX_FRAME_SIZE - 9 - 16;
+/// 9-byte stream header and 16-byte AEAD tag. Bounds `io_batch_bytes`.
+pub const MAX_DATA_PAYLOAD: usize = MAX_FRAME_SIZE - @import("tunnel.zig").DATA_HEADER_SIZE - TAG_SIZE;
 
 pub const LENGTH_SIZE: usize = 4;
 pub const SEQ_SIZE: usize = 8;
@@ -50,10 +52,8 @@ pub const Frame = struct {
             return error.BufferTooSmall;
         }
 
-        const len: u32 = @intCast(payload.len);
-        std.mem.writeInt(u32, buffer[0..4], len, .big);
-        std.mem.writeInt(u64, buffer[4..12], seq, .big);
-        @memcpy(buffer[12..total_size], payload);
+        buffer[0..AAD_SIZE].* = makeAad(@intCast(payload.len), seq);
+        @memcpy(buffer[AAD_SIZE..total_size], payload);
         return total_size;
     }
 
@@ -95,7 +95,8 @@ pub const FrameDecoder = struct {
     write_pos: usize,
 
     /// Room for one max encrypted frame plus the next read / a partial prefix.
-    const BUFFER_SIZE = ENCRYPTED_PREFIX_SIZE + MAX_FRAME_SIZE + 64 * 1024;
+    const READ_ROOM = 64 * 1024;
+    const BUFFER_SIZE = ENCRYPTED_PREFIX_SIZE + MAX_FRAME_SIZE + READ_ROOM;
 
     pub fn init(allocator: std.mem.Allocator) error{OutOfMemory}!FrameDecoder {
         const buffer = try allocator.alloc(u8, BUFFER_SIZE);
@@ -108,40 +109,39 @@ pub const FrameDecoder = struct {
     }
 
     pub fn deinit(self: *FrameDecoder) void {
-        if (self.buffer.len > 0) {
-            self.allocator.free(self.buffer);
-        }
+        self.allocator.free(self.buffer);
     }
 
     /// Feed data into the decoder by copying it into the internal buffer.
     ///
-    /// On the recv hot path prefer `pendingTail` + `commitWrite` instead — they
-    /// let the caller `read(2)` directly into the decoder's buffer, eliminating
-    /// this memcpy. `feed` remains for callers that already have an owned
-    /// buffer (tests, the version-exchange path).
+    /// Use pendingTail and commitWrite for direct socket reads.
     pub fn feed(self: *FrameDecoder, data: []const u8) !void {
-        const dst = self.pendingTail();
+        const dst = self.writable(data.len);
         if (data.len > dst.len) return error.BufferFull;
         @memcpy(dst[0..data.len], data);
         self.commitWrite(data.len);
     }
 
-    /// Return a writable slice into the decoder's internal buffer where new
-    /// bytes should be deposited (e.g. by `posix.read(fd, slice)`). Compacts
-    /// the buffer if `read_pos > 0` so the maximum contiguous tail is
-    /// available. Caller must follow with `commitWrite(n_bytes_written)`.
+    /// Read directly into this slice, then commitWrite exactly the byte count
+    /// received. Leave partial frames in place while a full read still fits.
     pub fn pendingTail(self: *FrameDecoder) []u8 {
+        return self.writable(READ_ROOM);
+    }
+
+    fn writable(self: *FrameDecoder, min_room: usize) []u8 {
         if (self.write_pos == self.read_pos) {
+            self.reset();
+        } else if (self.read_pos != 0 and self.buffer.len - self.write_pos < min_room) {
+            const remaining = self.buffer[self.read_pos..self.write_pos];
+            @memmove(self.buffer[0..remaining.len], remaining);
             self.read_pos = 0;
-            self.write_pos = 0;
-        } else if (self.read_pos > 0) {
-            self.compact();
+            self.write_pos = remaining.len;
         }
         return self.buffer[self.write_pos..];
     }
 
     pub fn commitWrite(self: *FrameDecoder, n: usize) void {
-        std.debug.assert(self.write_pos + n <= self.buffer.len);
+        std.debug.assert(n <= self.buffer.len - self.write_pos);
         self.write_pos += n;
     }
 
@@ -170,11 +170,11 @@ pub const FrameDecoder = struct {
             return null;
         }
 
-        var aad: [AAD_SIZE]u8 = undefined;
+        var aad: [AAD_SIZE]u8 = @splat(0);
         var seq: u64 = 0;
         if (encrypted) {
             @memcpy(&aad, self.buffer[self.read_pos..][0..AAD_SIZE]);
-            seq = std.mem.readInt(u64, self.buffer[self.read_pos + 4 ..][0..8], .big);
+            seq = std.mem.readInt(u64, aad[4..12], .big);
         }
 
         const payload = self.buffer[self.read_pos + prefix ..][0..len];
@@ -186,23 +186,6 @@ pub const FrameDecoder = struct {
             .aad = aad,
             .encrypted = encrypted,
         };
-    }
-
-    fn compact(self: *FrameDecoder) void {
-        const available = self.write_pos - self.read_pos;
-
-        if (available == 0) {
-            self.read_pos = 0;
-            self.write_pos = 0;
-            return;
-        }
-
-        if (self.read_pos > 0) {
-            const remaining = self.buffer[self.read_pos..self.write_pos];
-            std.mem.copyForwards(u8, self.buffer[0..remaining.len], remaining);
-            self.read_pos = 0;
-            self.write_pos = available;
-        }
     }
 
     pub fn reset(self: *FrameDecoder) void {
@@ -384,7 +367,7 @@ test "pendingTail/commitWrite path produces same frames as feed" {
     try std.testing.expectEqual(@as(?[]const u8, null), try decoder.decode());
 }
 
-test "pendingTail compacts when read_pos > 0" {
+test "pendingTail resets empty decoder" {
     const allocator = std.testing.allocator;
     var decoder = try FrameDecoder.init(allocator);
     defer decoder.deinit();
@@ -439,4 +422,28 @@ test "v2 encrypted decode waits for seq bytes" {
     try std.testing.expect(frame != null);
     try std.testing.expectEqual(@as(u64, 7), frame.?.seq);
     try std.testing.expectEqualSlices(u8, ciphertext, frame.?.payload);
+}
+
+test "partial frames stay in place until the decoder needs room" {
+    var decoder = try FrameDecoder.init(std.testing.allocator);
+    defer decoder.deinit();
+    const tail = decoder.pendingTail();
+    const first = try (Frame{ .payload = "prefix" }).encode(tail);
+    const next = tail[first..];
+    std.mem.writeInt(u32, next[0..4], MAX_FRAME_SIZE, .big);
+    decoder.commitWrite(first + LENGTH_SIZE);
+    try std.testing.expectEqualStrings("prefix", (try decoder.decode()).?);
+    const dst = decoder.pendingTail();
+    try std.testing.expectEqual(first, decoder.read_pos);
+    @memset(dst[0 .. MAX_FRAME_SIZE - 1], 'b');
+    decoder.commitWrite(MAX_FRAME_SIZE - 1);
+    try std.testing.expectEqual(@as(?[]const u8, null), try decoder.decode());
+    const last = decoder.pendingTail();
+    try std.testing.expectEqual(0, decoder.read_pos);
+    last[0] = 'c';
+    decoder.commitWrite(1);
+    const payload = (try decoder.decode()).?;
+    try std.testing.expectEqual(MAX_FRAME_SIZE, payload.len);
+    try std.testing.expectEqual('b', payload[0]);
+    try std.testing.expectEqual('c', payload[MAX_FRAME_SIZE - 1]);
 }

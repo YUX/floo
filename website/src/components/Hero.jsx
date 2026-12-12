@@ -1,23 +1,6 @@
-import { useEffect, useState } from 'react'
 import './Hero.css'
 
 export default function Hero() {
-  const [typedText, setTypedText] = useState('')
-  const fullText = 'v0.3.0'
-
-  useEffect(() => {
-    let index = 0
-    const timer = setInterval(() => {
-      if (index <= fullText.length) {
-        setTypedText(fullText.slice(0, index))
-        index++
-      } else {
-        clearInterval(timer)
-      }
-    }, 100)
-    return () => clearInterval(timer)
-  }, [])
-
   return (
     <div className="hero">
       <div className="hero-bg">
@@ -37,38 +20,38 @@ export default function Hero() {
         </div>
 
         <h1 className="hero-title">
-          High-Throughput
+          TCP and UDP
           <br />
           <span className="gradient-text">Tunneling</span>
         </h1>
 
         <p className="hero-subtitle">
-          Zero dependencies. Maximum performance.
+          Connect to private services or expose them through a server you control.
         </p>
 
         <div className="hero-metric">
           <div className="metric-value">
-            {typedText}<span className="cursor">|</span>
+            v{__FLOO_VERSION__}
           </div>
-          <div className="metric-label">Protocol v2</div>
+          <div className="metric-label">Source version · Protocol v2</div>
         </div>
 
         <div className="hero-stats">
           <div className="stat">
             <div className="stat-value">0</div>
-            <div className="stat-label">Dependencies</div>
+            <div className="stat-label">Zig packages</div>
           </div>
           <div className="stat">
-            <div className="stat-value">671 KB</div>
-            <div className="stat-label">Total Binary Size</div>
+            <div className="stat-value">2</div>
+            <div className="stat-label">Executables</div>
           </div>
           <div className="stat">
-            <div className="stat-value">9+none</div>
+            <div className="stat-value">9</div>
             <div className="stat-label">AEAD Ciphers</div>
           </div>
           <div className="stat">
-            <div className="stat-value">1–64</div>
-            <div className="stat-label">Parallel Tunnels</div>
+            <div className="stat-value">Auto</div>
+            <div className="stat-label">Tunnel count</div>
           </div>
         </div>
 

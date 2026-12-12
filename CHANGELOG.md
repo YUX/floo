@@ -1,8 +1,31 @@
 # Changelog
 
-All notable changes to Floo will be documented in this file.
+## Unreleased
 
-## [0.3.0] - 2026-08-19
+### Upgrade
+
+Build with Zig **0.17.1** and upgrade both peers together. The source version
+remains 0.3.0 and the wire protocol remains v2. Read the [migration guide](MIGRATION_NOTES.md)
+for configuration changes, stricter frame ordering and deployment steps.
+
+### Runtime
+
+- Give each tunnel one owner for stream state, UDP, heartbeats, sequence numbers and writes. Resume partial writes within bounded queues and rotate reads across busy sockets.
+- Preserve early data while connecting to a target. Balance reverse connections across established tunnels and remove the implicit forward listener on reverse-only clients.
+- Close unanswered UDP listeners, release relay sockets when client mappings expire and support large UDP datagrams on macOS.
+- Select hardware AES at runtime on compatible portable Linux and Intel Mac builds. Exclude optional ARM crypto instructions from the Raspberry Pi 4 build.
+
+### Configuration and operations
+
+- Validate keys, credential strength, service directions and ID collisions. Resolve service targets before starting workers.
+- Add offline `--check` with cipher diagnostics. Check concurrent listener bindings in `--doctor` and report UDP counters on `SIGUSR1`.
+- Pair direct and tunneled [UDP benchmarks](bench/README.md) with selectable datagram sizes and ciphers. Record missing bytes, binary hashes and host load.
+- Build and test both executables, validate templates, and generate release archives, checksums and package recipes from a shared target list. See the [technical audit](AUDIT.md) for results and remaining limits.
+
+## 0.3.0 development snapshot — 2026-08-19
+
+These historical notes describe the original protocol v2 implementation.
+The unreleased changes above supersede its threading, ordering and configuration behavior.
 
 Protocol v2 only. There is no 0.2.x wire interop — mismatched peers fail closed at decrypt or version exchange.
 
@@ -17,7 +40,7 @@ Protocol v2 only. There is no 0.2.x wire interop — mismatched peers fail close
 
 ### Migration
 
-See [MIGRATION_NOTES.md](MIGRATION_NOTES.md) for the 0.2 → 0.3 cut. Both sides must be 0.3.0.
+See the [original v2 migration notes](https://github.com/YUX/floo/blob/037b2daec295475947006c971140a15ebcbabb30/MIGRATION_NOTES.md) for the transition from 0.2.x.
 
 ### Security (post-0.2.1 audit hardening)
 
@@ -164,7 +187,7 @@ See [MIGRATION_NOTES.md](MIGRATION_NOTES.md) for the 0.2 → 0.3 cut. Both sides
   side-close mapping above, not leftover/POLL.OUT.
 
   Focused A/B vs `bench/baseline.json` and coalesce HEAD
-  (`/tmp/floo-bench-0.3-inbound`, Darwin arm64, ReleaseFast, 5 s × 2):
+  (Darwin arm64, ReleaseFast, 5 s × 2):
 
   | Cell (forward)            | baseline | coalesce | 512K | vs coal |
   |---------------------------|---------:|---------:|-----:|--------:|

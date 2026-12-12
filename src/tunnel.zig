@@ -1,6 +1,6 @@
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 
-/// Tunnel message types
 pub const MessageType = enum(u8) {
     connect = 0x01,
     data = 0x02,
@@ -13,127 +13,7 @@ pub const MessageType = enum(u8) {
     reverse_connect = 0x09,
 
     pub fn parse(value: u8) !MessageType {
-        return switch (value) {
-            0x01 => .connect,
-            0x02 => .data,
-            0x03 => .close,
-            0x04 => .connect_ack,
-            0x05 => .connect_error,
-            0x06 => .udp_data,
-            0x07 => .heartbeat,
-            0x08 => .version,
-            0x09 => .reverse_connect,
-            else => error.InvalidMessageType,
-        };
-    }
-};
-
-pub const StreamId = u32;
-
-/// Service ID for identifying different services over one tunnel.
-/// v2: u32, 0 is reserved and rejected at config load.
-pub const ServiceId = u32;
-
-/// `type(1) + service(4) + stream(4)`
-pub const HEADER_SIZE: usize = 9;
-pub const DATA_HEADER_SIZE: usize = HEADER_SIZE;
-
-pub fn writeStreamHeader(buf: []u8, msg_type: MessageType, service_id: ServiceId, stream_id: StreamId) void {
-    std.debug.assert(buf.len >= HEADER_SIZE);
-    buf[0] = @intFromEnum(msg_type);
-    std.mem.writeInt(u32, buf[1..5], service_id, .big);
-    std.mem.writeInt(u32, buf[5..9], stream_id, .big);
-}
-
-pub const StreamHeader = struct {
-    service_id: ServiceId,
-    stream_id: StreamId,
-};
-
-pub fn readStreamHeader(data: []const u8, expected: MessageType) !StreamHeader {
-    if (data.len < HEADER_SIZE) return error.InvalidMessage;
-    if (data[0] != @intFromEnum(expected)) return error.InvalidMessageType;
-    return .{
-        .service_id = std.mem.readInt(u32, data[1..5], .big),
-        .stream_id = std.mem.readInt(u32, data[5..9], .big),
-    };
-}
-
-fn encodeAlloc(allocator: std.mem.Allocator, encode_into: anytype) ![]u8 {
-    var scratch: [CONTROL_ENCODE_SCRATCH]u8 = undefined;
-    const len = try encode_into.encodeInto(&scratch);
-    const buf = try allocator.alloc(u8, len);
-    @memcpy(buf, scratch[0..len]);
-    return buf;
-}
-
-const CONTROL_ENCODE_SCRATCH = 4096;
-
-/// Connect message: Request to forward to a target
-/// Format: [type:1][service_id:4][stream_id:4][token_len:2][token...]
-pub const ConnectMsg = struct {
-    service_id: ServiceId,
-    stream_id: StreamId,
-    token: []const u8,
-
-    pub fn encode(self: ConnectMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
-    }
-
-    pub fn encodeInto(self: ConnectMsg, buffer: []u8) !usize {
-        const total_len = HEADER_SIZE + 2 + self.token.len;
-        if (buffer.len < total_len) return error.BufferTooSmall;
-
-        writeStreamHeader(buffer, .connect, self.service_id, self.stream_id);
-        std.mem.writeInt(u16, buffer[9..11], @intCast(self.token.len), .big);
-        @memcpy(buffer[11 .. 11 + self.token.len], self.token);
-        return total_len;
-    }
-
-    pub fn decode(data: []const u8, allocator: std.mem.Allocator) !ConnectMsg {
-        const msg = try decodeRef(data);
-        const token = try allocator.alloc(u8, msg.token.len);
-        @memcpy(token, msg.token);
-        return ConnectMsg{
-            .service_id = msg.service_id,
-            .stream_id = msg.stream_id,
-            .token = token,
-        };
-    }
-
-    pub fn decodeRef(data: []const u8) !ConnectMsg {
-        if (data.len < HEADER_SIZE + 2) return error.InvalidMessage;
-        const header = try readStreamHeader(data, .connect);
-        const token_len = std.mem.readInt(u16, data[9..11], .big);
-        if (data.len < HEADER_SIZE + 2 + token_len) return error.InvalidMessage;
-        return ConnectMsg{
-            .service_id = header.service_id,
-            .stream_id = header.stream_id,
-            .token = data[11 .. 11 + token_len],
-        };
-    }
-};
-
-pub const ConnectAckMsg = struct {
-    service_id: ServiceId,
-    stream_id: StreamId,
-
-    pub fn encode(self: ConnectAckMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
-    }
-
-    pub fn encodeInto(self: ConnectAckMsg, buffer: []u8) !usize {
-        if (buffer.len < HEADER_SIZE) return error.BufferTooSmall;
-        writeStreamHeader(buffer, .connect_ack, self.service_id, self.stream_id);
-        return HEADER_SIZE;
-    }
-
-    pub fn decode(data: []const u8) !ConnectAckMsg {
-        const header = try readStreamHeader(data, .connect_ack);
-        return ConnectAckMsg{
-            .service_id = header.service_id,
-            .stream_id = header.stream_id,
-        };
+        return std.enums.fromInt(MessageType, value) orelse error.InvalidMessageType;
     }
 };
 
@@ -146,63 +26,159 @@ pub const ErrorCode = enum(u8) {
     internal_error = 99,
 
     pub fn parse(value: u8) !ErrorCode {
-        return switch (value) {
-            1 => .unknown_service,
-            2 => .authentication_failed,
-            3 => .connection_refused,
-            4 => .connection_timeout,
-            5 => .service_unavailable,
-            99 => .internal_error,
-            else => error.InvalidErrorCode,
+        return std.enums.fromInt(ErrorCode, value) orelse error.InvalidErrorCode;
+    }
+};
+
+pub const StreamId = u32;
+pub const ServiceId = u32;
+
+/// v2 stream header is type(1) + service(4) + stream(4), network byte order.
+pub const HEADER_SIZE: usize = 9;
+pub const DATA_HEADER_SIZE = HEADER_SIZE;
+pub const CONNECT_HEADER_SIZE = HEADER_SIZE + @sizeOf(u16);
+pub const CONNECT_BUFFER_SIZE = 512;
+pub const MAX_TOKEN_SIZE = CONNECT_BUFFER_SIZE - CONNECT_HEADER_SIZE;
+pub const MAX_VERSION_SIZE = std.math.maxInt(u8);
+pub const VERSION_BUFFER_SIZE = 2 + MAX_VERSION_SIZE;
+
+pub fn writeStreamHeader(buf: []u8, msg_type: MessageType, service_id: ServiceId, stream_id: StreamId) void {
+    std.debug.assert(buf.len >= HEADER_SIZE);
+    buf[0] = @backingInt(msg_type);
+    std.mem.writeInt(u32, buf[1..5], service_id, .big);
+    std.mem.writeInt(u32, buf[5..9], stream_id, .big);
+}
+
+pub const StreamHeader = struct {
+    service_id: ServiceId,
+    stream_id: StreamId,
+};
+
+pub fn readStreamHeader(data: []const u8, expected: MessageType) !StreamHeader {
+    if (data.len < HEADER_SIZE) return error.InvalidMessage;
+    if (data[0] != @backingInt(expected)) return error.InvalidMessageType;
+    return .{
+        .service_id = std.mem.readInt(u32, data[1..5], .big),
+        .stream_id = std.mem.readInt(u32, data[5..9], .big),
+    };
+}
+
+fn encodeAlloc(allocator: Allocator, msg: anytype, len: usize) ![]u8 {
+    const buf = try allocator.alloc(u8, len);
+    errdefer allocator.free(buf);
+    const written = try msg.encodeInto(buf);
+    std.debug.assert(written == len);
+    return buf;
+}
+
+/// Token and error text occupy the entire remainder of the message. Compare
+/// lengths before slicing so no addition can wrap a narrow wire integer.
+fn readField(data: []const u8, comptime offset: usize) ![]const u8 {
+    if (data.len < offset + 2) return error.InvalidMessage;
+    const len = std.mem.readInt(u16, data[offset..][0..2], .big);
+    const field = data[offset + 2 ..];
+    if (field.len != len) return error.InvalidMessage;
+    return field;
+}
+
+fn writeField(buffer: []u8, comptime offset: usize, field: []const u8) !usize {
+    const len = std.math.cast(u16, field.len) orelse return error.FieldTooLong;
+    const total = offset + 2 + field.len;
+    if (buffer.len < total) return error.BufferTooSmall;
+    std.mem.writeInt(u16, buffer[offset..][0..2], len, .big);
+    @memcpy(buffer[offset + 2 .. total], field);
+    return total;
+}
+
+pub const ConnectMsg = struct {
+    service_id: ServiceId,
+    stream_id: StreamId,
+    token: []const u8,
+
+    pub fn encode(self: ConnectMsg, allocator: Allocator) ![]u8 {
+        return encodeAlloc(allocator, self, CONNECT_HEADER_SIZE + self.token.len);
+    }
+
+    pub fn encodeInto(self: ConnectMsg, buffer: []u8) !usize {
+        const len = try writeField(buffer, HEADER_SIZE, self.token);
+        writeStreamHeader(buffer, .connect, self.service_id, self.stream_id);
+        return len;
+    }
+
+    pub fn decode(data: []const u8, allocator: Allocator) !ConnectMsg {
+        var msg = try decodeRef(data);
+        msg.token = try allocator.dupe(u8, msg.token);
+        return msg;
+    }
+
+    pub fn decodeRef(data: []const u8) !ConnectMsg {
+        const header = try readStreamHeader(data, .connect);
+        return .{
+            .service_id = header.service_id,
+            .stream_id = header.stream_id,
+            .token = try readField(data, HEADER_SIZE),
         };
     }
 };
 
-/// Format: [type:1][service_id:4][stream_id:4][error_code:1][msg_len:2][msg...]
+fn HeaderMessage(comptime kind: MessageType) type {
+    return struct {
+        service_id: ServiceId,
+        stream_id: StreamId,
+
+        pub fn encode(self: @This(), allocator: Allocator) ![]u8 {
+            return encodeAlloc(allocator, self, HEADER_SIZE);
+        }
+
+        pub fn encodeInto(self: @This(), buffer: []u8) !usize {
+            if (buffer.len < HEADER_SIZE) return error.BufferTooSmall;
+            writeStreamHeader(buffer, kind, self.service_id, self.stream_id);
+            return HEADER_SIZE;
+        }
+
+        pub fn decode(data: []const u8) !@This() {
+            if (data.len != HEADER_SIZE) return error.InvalidMessage;
+            const header = try readStreamHeader(data, kind);
+            return .{ .service_id = header.service_id, .stream_id = header.stream_id };
+        }
+    };
+}
+
+pub const ConnectAckMsg = HeaderMessage(.connect_ack);
+pub const CloseMsg = HeaderMessage(.close);
+pub const ReverseConnectMsg = HeaderMessage(.reverse_connect);
+
 pub const ConnectErrorMsg = struct {
     service_id: ServiceId,
     stream_id: StreamId,
     error_code: ErrorCode,
     error_msg: []const u8,
 
-    pub fn encode(self: ConnectErrorMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
+    pub fn encode(self: ConnectErrorMsg, allocator: Allocator) ![]u8 {
+        return encodeAlloc(allocator, self, HEADER_SIZE + 3 + self.error_msg.len);
     }
 
     pub fn encodeInto(self: ConnectErrorMsg, buffer: []u8) !usize {
-        const total_len = HEADER_SIZE + 1 + 2 + self.error_msg.len;
-        if (buffer.len < total_len) return error.BufferTooSmall;
-
+        const len = try writeField(buffer, HEADER_SIZE + 1, self.error_msg);
         writeStreamHeader(buffer, .connect_error, self.service_id, self.stream_id);
-        buffer[9] = @intFromEnum(self.error_code);
-        std.mem.writeInt(u16, buffer[10..12], @intCast(self.error_msg.len), .big);
-        @memcpy(buffer[12 .. 12 + self.error_msg.len], self.error_msg);
-        return total_len;
+        buffer[HEADER_SIZE] = @backingInt(self.error_code);
+        return len;
     }
 
-    pub fn decode(data: []const u8, allocator: std.mem.Allocator) !ConnectErrorMsg {
-        const msg = try decodeRef(data);
-        const copied = try allocator.alloc(u8, msg.error_msg.len);
-        @memcpy(copied, msg.error_msg);
-        return ConnectErrorMsg{
-            .service_id = msg.service_id,
-            .stream_id = msg.stream_id,
-            .error_code = msg.error_code,
-            .error_msg = copied,
-        };
+    pub fn decode(data: []const u8, allocator: Allocator) !ConnectErrorMsg {
+        var msg = try decodeRef(data);
+        msg.error_msg = try allocator.dupe(u8, msg.error_msg);
+        return msg;
     }
 
     pub fn decodeRef(data: []const u8) !ConnectErrorMsg {
-        if (data.len < HEADER_SIZE + 3) return error.InvalidMessage;
         const header = try readStreamHeader(data, .connect_error);
-        const error_code = try ErrorCode.parse(data[9]);
-        const msg_len = std.mem.readInt(u16, data[10..12], .big);
-        if (data.len < HEADER_SIZE + 3 + msg_len) return error.InvalidMessage;
-        return ConnectErrorMsg{
+        const field = try readField(data, HEADER_SIZE + 1);
+        return .{
             .service_id = header.service_id,
             .stream_id = header.stream_id,
-            .error_code = error_code,
-            .error_msg = data[12 .. 12 + msg_len],
+            .error_code = try ErrorCode.parse(data[HEADER_SIZE]),
+            .error_msg = field,
         };
     }
 };
@@ -212,21 +188,21 @@ pub const DataMsg = struct {
     stream_id: StreamId,
     data: []const u8,
 
-    pub fn encode(self: DataMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
+    pub fn encode(self: DataMsg, allocator: Allocator) ![]u8 {
+        return encodeAlloc(allocator, self, HEADER_SIZE + self.data.len);
     }
 
     pub fn encodeInto(self: DataMsg, buffer: []u8) !usize {
         const total_len = HEADER_SIZE + self.data.len;
         if (buffer.len < total_len) return error.BufferTooSmall;
         writeStreamHeader(buffer, .data, self.service_id, self.stream_id);
-        @memcpy(buffer[HEADER_SIZE .. HEADER_SIZE + self.data.len], self.data);
+        @memcpy(buffer[HEADER_SIZE..total_len], self.data);
         return total_len;
     }
 
     pub fn decode(data: []const u8) !DataMsg {
         const header = try readStreamHeader(data, .data);
-        return DataMsg{
+        return .{
             .service_id = header.service_id,
             .stream_id = header.stream_id,
             .data = data[HEADER_SIZE..],
@@ -234,30 +210,7 @@ pub const DataMsg = struct {
     }
 };
 
-pub const CloseMsg = struct {
-    service_id: ServiceId,
-    stream_id: StreamId,
-
-    pub fn encode(self: CloseMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
-    }
-
-    pub fn encodeInto(self: CloseMsg, buffer: []u8) !usize {
-        if (buffer.len < HEADER_SIZE) return error.BufferTooSmall;
-        writeStreamHeader(buffer, .close, self.service_id, self.stream_id);
-        return HEADER_SIZE;
-    }
-
-    pub fn decode(data: []const u8) !CloseMsg {
-        const header = try readStreamHeader(data, .close);
-        return CloseMsg{
-            .service_id = header.service_id,
-            .stream_id = header.stream_id,
-        };
-    }
-};
-
-/// Format: [type:1][service_id:4][stream_id:4][addr_len:1][addr_bytes...][port:2][data...]
+/// Header followed by a one-byte address length, raw IP, u16 port and data.
 pub const UdpDataMsg = struct {
     service_id: ServiceId,
     stream_id: StreamId,
@@ -265,48 +218,51 @@ pub const UdpDataMsg = struct {
     source_port: u16,
     data: []const u8,
 
-    pub fn encode(self: UdpDataMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
+    const addr_offset = HEADER_SIZE + 1;
+    pub const max_header = addr_offset + 16 + 2;
+
+    pub fn headerSize(self: UdpDataMsg) usize {
+        return addr_offset + self.source_addr.len + 2;
+    }
+
+    pub fn encode(self: UdpDataMsg, allocator: Allocator) ![]u8 {
+        return encodeAlloc(allocator, self, self.headerSize() + self.data.len);
     }
 
     pub fn encodeInto(self: UdpDataMsg, buffer: []u8) !usize {
-        const total_len = HEADER_SIZE + 1 + self.source_addr.len + 2 + self.data.len;
+        if (self.source_addr.len != 4 and self.source_addr.len != 16) return error.InvalidMessage;
+        const port_offset = addr_offset + self.source_addr.len;
+        const total_len = self.headerSize() + self.data.len;
         if (buffer.len < total_len) return error.BufferTooSmall;
-
         writeStreamHeader(buffer, .udp_data, self.service_id, self.stream_id);
-        buffer[9] = @intCast(self.source_addr.len);
-        @memcpy(buffer[10 .. 10 + self.source_addr.len], self.source_addr);
-        const port_offset = 10 + self.source_addr.len;
+        buffer[HEADER_SIZE] = @intCast(self.source_addr.len);
+        @memcpy(buffer[addr_offset..port_offset], self.source_addr);
         std.mem.writeInt(u16, buffer[port_offset..][0..2], self.source_port, .big);
-        @memcpy(buffer[port_offset + 2 .. total_len], self.data);
+        // The UDP receiver reserves header room ahead of the datagram.
+        const payload = buffer[port_offset + 2 .. total_len];
+        if (payload.ptr != self.data.ptr) @memcpy(payload, self.data);
         return total_len;
     }
 
-    pub fn decode(data: []const u8, allocator: std.mem.Allocator) !UdpDataMsg {
-        const msg = try decodeRef(data);
-        const addr = try allocator.alloc(u8, msg.source_addr.len);
-        @memcpy(addr, msg.source_addr);
-        return UdpDataMsg{
-            .service_id = msg.service_id,
-            .stream_id = msg.stream_id,
-            .source_addr = addr,
-            .source_port = msg.source_port,
-            .data = msg.data,
-        };
+    /// Copies the source address. The datagram payload still borrows data.
+    pub fn decode(data: []const u8, allocator: Allocator) !UdpDataMsg {
+        var msg = try decodeRef(data);
+        msg.source_addr = try allocator.dupe(u8, msg.source_addr);
+        return msg;
     }
 
     pub fn decodeRef(data: []const u8) !UdpDataMsg {
-        if (data.len < HEADER_SIZE + 3) return error.InvalidMessage;
+        if (data.len < addr_offset) return error.InvalidMessage;
         const header = try readStreamHeader(data, .udp_data);
-        const addr_len = data[9];
-        if (data.len < HEADER_SIZE + 3 + addr_len) return error.InvalidMessage;
-        const port_offset = 10 + addr_len;
-        const port = std.mem.readInt(u16, data[port_offset..][0..2], .big);
-        return UdpDataMsg{
+        const addr_len: usize = data[HEADER_SIZE];
+        if (addr_len != 4 and addr_len != 16) return error.InvalidMessage;
+        const port_offset = addr_offset + addr_len;
+        if (data.len < port_offset + 2) return error.InvalidMessage;
+        return .{
             .service_id = header.service_id,
             .stream_id = header.stream_id,
-            .source_addr = data[10 .. 10 + addr_len],
-            .source_port = port,
+            .source_addr = data[addr_offset..port_offset],
+            .source_port = std.mem.readInt(u16, data[port_offset..][0..2], .big),
             .data = data[port_offset + 2 ..],
         };
     }
@@ -315,71 +271,50 @@ pub const UdpDataMsg = struct {
 pub const HeartbeatMsg = struct {
     timestamp: i64,
 
-    pub fn encode(self: HeartbeatMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
+    pub fn encode(self: HeartbeatMsg, allocator: Allocator) ![]u8 {
+        return encodeAlloc(allocator, self, 9);
     }
 
     pub fn encodeInto(self: HeartbeatMsg, buffer: []u8) !usize {
         if (buffer.len < 9) return error.BufferTooSmall;
-        buffer[0] = @intFromEnum(MessageType.heartbeat);
+        buffer[0] = @backingInt(MessageType.heartbeat);
         std.mem.writeInt(i64, buffer[1..9], self.timestamp, .big);
         return 9;
     }
 
     pub fn decode(data: []const u8) !HeartbeatMsg {
-        if (data.len < 9) return error.InvalidMessage;
-        if (data[0] != @intFromEnum(MessageType.heartbeat)) return error.InvalidMessageType;
-        return HeartbeatMsg{ .timestamp = std.mem.readInt(i64, data[1..9], .big) };
+        if (data.len != 9) return error.InvalidMessage;
+        if (data[0] != @backingInt(MessageType.heartbeat)) return error.InvalidMessageType;
+        return .{ .timestamp = std.mem.readInt(i64, data[1..9], .big) };
     }
 };
 
 pub const VersionMsg = struct {
     version: []const u8,
 
-    pub fn encode(self: VersionMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
+    pub fn encode(self: VersionMsg, allocator: Allocator) ![]u8 {
+        return encodeAlloc(allocator, self, 2 + self.version.len);
     }
 
     pub fn encodeInto(self: VersionMsg, buffer: []u8) !usize {
+        if (self.version.len > MAX_VERSION_SIZE) return error.FieldTooLong;
         const total_len = 2 + self.version.len;
         if (buffer.len < total_len) return error.BufferTooSmall;
-        buffer[0] = @intFromEnum(MessageType.version);
+        buffer[0] = @backingInt(MessageType.version);
         buffer[1] = @intCast(self.version.len);
-        @memcpy(buffer[2 .. 2 + self.version.len], self.version);
+        @memcpy(buffer[2..total_len], self.version);
         return total_len;
     }
 
-    pub fn decode(data: []const u8, allocator: std.mem.Allocator) !VersionMsg {
-        if (data.len < 2) return error.InvalidMessage;
-        if (data[0] != @intFromEnum(MessageType.version)) return error.InvalidMessageType;
-        const version_len = data[1];
-        if (data.len < 2 + version_len) return error.InvalidMessage;
-        const version = try allocator.alloc(u8, version_len);
-        @memcpy(version, data[2 .. 2 + version_len]);
-        return VersionMsg{ .version = version };
-    }
-};
-
-pub const ReverseConnectMsg = struct {
-    service_id: ServiceId,
-    stream_id: StreamId,
-
-    pub fn encode(self: ReverseConnectMsg, allocator: std.mem.Allocator) ![]u8 {
-        return encodeAlloc(allocator, self);
+    pub fn decode(data: []const u8, allocator: Allocator) !VersionMsg {
+        const msg = try decodeRef(data);
+        return .{ .version = try allocator.dupe(u8, msg.version) };
     }
 
-    pub fn encodeInto(self: ReverseConnectMsg, buffer: []u8) !usize {
-        if (buffer.len < HEADER_SIZE) return error.BufferTooSmall;
-        writeStreamHeader(buffer, .reverse_connect, self.service_id, self.stream_id);
-        return HEADER_SIZE;
-    }
-
-    pub fn decode(data: []const u8) !ReverseConnectMsg {
-        const header = try readStreamHeader(data, .reverse_connect);
-        return ReverseConnectMsg{
-            .service_id = header.service_id,
-            .stream_id = header.stream_id,
-        };
+    pub fn decodeRef(data: []const u8) !VersionMsg {
+        if (data.len < 2 or data.len - 2 != data[1]) return error.InvalidMessage;
+        if (data[0] != @backingInt(MessageType.version)) return error.InvalidMessageType;
+        return .{ .version = data[2..] };
     }
 };
 
@@ -470,13 +405,13 @@ test "UdpDataMsg.decodeRef matches decode (no alloc)" {
 
 test "UdpDataMsg.decodeRef rejects truncated input" {
     var buf: [11]u8 = undefined;
-    buf[0] = @intFromEnum(MessageType.udp_data);
+    buf[0] = @backingInt(MessageType.udp_data);
     try std.testing.expectError(error.InvalidMessage, UdpDataMsg.decodeRef(&buf));
 }
 
 test "UdpDataMsg.decodeRef rejects wrong message type" {
     var buf: [16]u8 = undefined;
-    buf[0] = @intFromEnum(MessageType.data);
+    buf[0] = @backingInt(MessageType.data);
     try std.testing.expectError(error.InvalidMessageType, UdpDataMsg.decodeRef(&buf));
 }
 
@@ -504,11 +439,11 @@ test "ConnectMsg.decodeRef parity with decode" {
 
 test "ConnectMsg.decodeRef rejects truncation and wrong type" {
     var short: [10]u8 = undefined;
-    short[0] = @intFromEnum(MessageType.connect);
+    short[0] = @backingInt(MessageType.connect);
     try std.testing.expectError(error.InvalidMessage, ConnectMsg.decodeRef(&short));
 
     var wrong: [16]u8 = undefined;
-    wrong[0] = @intFromEnum(MessageType.data);
+    wrong[0] = @backingInt(MessageType.data);
     try std.testing.expectError(error.InvalidMessageType, ConnectMsg.decodeRef(&wrong));
 }
 
@@ -552,4 +487,51 @@ test "u32 service id round-trips in headers" {
     try std.testing.expectEqual(HEADER_SIZE, len);
     const decoded = try CloseMsg.decode(buf[0..len]);
     try std.testing.expectEqual(msg.service_id, decoded.service_id);
+}
+
+test "length-prefixed fields reject oversized and trailing data without integer overflow" {
+    var raw: [HEADER_SIZE + 3]u8 = @splat(0);
+    writeStreamHeader(&raw, .connect, 1, 2);
+    try std.testing.expectError(error.InvalidMessage, ConnectMsg.decodeRef(&raw));
+    std.mem.writeInt(u16, raw[9..11], std.math.maxInt(u16), .big);
+    try std.testing.expectError(error.InvalidMessage, ConnectMsg.decodeRef(&raw));
+    writeStreamHeader(&raw, .connect_error, 1, 2);
+    std.mem.writeInt(u16, raw[10..12], std.math.maxInt(u16), .big);
+    try std.testing.expectError(error.InvalidMessage, ConnectErrorMsg.decodeRef(&raw));
+
+    const buf = try std.testing.allocator.alloc(u8, 65536);
+    defer std.testing.allocator.free(buf);
+    @memset(buf, 'x');
+    var msg = ConnectMsg{ .service_id = 1, .stream_id = 1, .token = buf };
+    try std.testing.expectError(error.FieldTooLong, msg.encodeInto(&raw));
+    msg.token = buf[0..65535];
+    const encoded = try msg.encode(std.testing.allocator);
+    defer std.testing.allocator.free(encoded);
+    try std.testing.expectEqualSlices(u8, msg.token, (try ConnectMsg.decodeRef(encoded)).token);
+}
+
+test "UDP address must be exactly IPv4 or IPv6" {
+    var buf: [300]u8 = @splat(0);
+    writeStreamHeader(&buf, .udp_data, 1, 2);
+    for (0..256) |n| {
+        buf[HEADER_SIZE] = @intCast(n);
+        if (n == 4 or n == 16) {
+            try std.testing.expectEqual(n, (try UdpDataMsg.decodeRef(&buf)).source_addr.len);
+            try std.testing.expectError(error.InvalidMessage, UdpDataMsg.decodeRef(buf[0 .. HEADER_SIZE + 2 + n]));
+        } else {
+            try std.testing.expectError(error.InvalidMessage, UdpDataMsg.decodeRef(&buf));
+        }
+    }
+}
+
+test "version length spans the full u8 range" {
+    const version: [256]u8 = @splat('a');
+    var buf: [VERSION_BUFFER_SIZE + 1]u8 = undefined;
+    var msg = VersionMsg{ .version = &version };
+    try std.testing.expectError(error.FieldTooLong, msg.encodeInto(&buf));
+    msg.version = version[0..255];
+    const n = try msg.encodeInto(&buf);
+    try std.testing.expectEqualStrings(msg.version, (try VersionMsg.decodeRef(buf[0..n])).version);
+    try std.testing.expectError(error.InvalidMessage, VersionMsg.decodeRef(buf[0 .. n - 1]));
+    try std.testing.expectError(error.InvalidMessage, VersionMsg.decodeRef(&buf));
 }

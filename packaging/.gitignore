@@ -5,6 +5,7 @@
 
 # Ignore build directories
 build-deb/
+build-snap/
 apt-repo/
 
 # Ignore temporary checksum files

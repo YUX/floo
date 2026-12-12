@@ -1,15 +1,11 @@
-server = "your-vps-ip:8443"
+server = "relay.example.com:8443"
 cipher = "aes256gcm"
-psk = "corp-proxy-psk"
-token = "corp-proxy-token"
+psk = "REPLACE_WITH_RANDOM_PSK"
+token = "REPLACE_WITH_RANDOM_TOKEN"
 
 [services]
-intranet = "127.0.0.1:9443"  # Local port for internal HTTPS
+intranet = "127.0.0.1:9443"
 
 [advanced]
-num_tunnels = 1                 # Stay within proxy limits (set 0 for auto scaling)
-pin_threads = true
-io_batch_bytes = 131072
-socket_buffer_size = 4194304
-reconnect_enabled = true
-proxy_url = "socks5://proxy.corp.local:1080"
+num_tunnels = 1
+proxy_url = "socks5://proxy.example.com:1080"

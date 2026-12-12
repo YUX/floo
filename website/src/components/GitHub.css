@@ -4,7 +4,7 @@
 
 .github-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 2rem;
   margin-bottom: 3rem;
 }
@@ -45,23 +45,6 @@
 
 .stat-item {
   text-align: center;
-}
-
-.stat-value {
-  font-size: 2rem;
-  font-weight: 800;
-  background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  margin-bottom: 0.5rem;
-}
-
-.stat-label {
-  font-size: 0.875rem;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .release-info {
@@ -130,7 +113,11 @@
     gap: 1rem;
   }
 
-  .stat-value {
+  .github-card {
+    padding: 1.5rem;
+  }
+
+  .github .stat-value {
     font-size: 1.5rem;
   }
 }

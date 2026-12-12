@@ -1,55 +1,12 @@
-# Reverse Forwarding: Emby/Jellyfin
+# Minimal Emby reverse tunnel
 
-Expose a home media server by running floos on a VPS and flooc on the machine
-that hosts Emby/Jellyfin.
+Use the [shared setup](../) to set credentials and the relay address.
+Confirm that Emby is listening at `127.0.0.1:8096` on the client machine.
 
-## Flow
+1. Run `./floos floos.toml` on the relay.
+2. Run `./flooc flooc.toml` on the Emby machine.
+3. Run `curl -I http://127.0.0.1:8096` on the relay.
 
-```
-Home LAN                              Public VPS
-┌─────────────┐                       ┌───────────────────────┐
-│ Emby :8096  │ ← reverse tunnel ←── │ floos :8443 + :8096   │
-│ flooc       │ ─── encrypted ───▶   │ publishes http port   │
-└─────────────┘                       └───────────────────────┘
-```
-
-## Configuration summary
-
-1. **Server (`floos.toml`)** – bind to `0.0.0.0:8443`, create `[reverse_services]`
-   entry such as `emby = "0.0.0.0:8096"`.
-2. **Client (`flooc.toml`)** – point `server = "VPS_IP:8443"` and mirror the
-   service locally with `emby = "127.0.0.1:8096"`.
-3. Use the **same** PSK + token on both sides.
-
-Files in this folder are ready to copy, just replace the secrets and IPs.
-
-## Start the tunnel
-
-```bash
-# On the VPS or Raspberry Pi
-./floos floos.toml
-
-# On the home server
-./flooc flooc.toml
-```
-
-Optional: run `./flooc --doctor flooc.toml` to verify reachability without
-starting the reverse listener.
-
-## Hardening + tuning
-
-- Leave `num_tunnels = 0` to auto-scale with CPU cores; bump it only if you need
-  more dedicated tunnels than the hardware provides.
-- Bump `socket_buffer_size` beyond 512 KB when pushing 4K video across
-  high-latency links.
-- Combine Floo with an HTTPS reverse proxy (Caddy/Traefik/nginx) on the VPS if
-  you need browser TLS certificates.
-
-## Troubleshooting checklist
-
-| Issue | Checks |
-|-------|--------|
-| Handshake fails | Cipher/PSK/token mismatch, firewall blocking 8443 |
-| Reverse port closed | Confirm floos is running and listening on the publish port |
-| Streaming stutters | Inspect `socket_buffer_size`, internet uplink, or enable multiple tunnels |
-| flooc disconnects | Look at `reconnect_*` settings and ISP router logs |
+The reverse port is reachable only from the relay. Add an
+[HTTPS frontend](../expose-home-server/) when browser access from outside the
+relay is needed. Protect Emby with application authentication.

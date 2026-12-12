@@ -49,6 +49,8 @@
 }
 
 .hero-content {
+  width: 100%;
+  padding-block: 2rem;
   text-align: center;
   z-index: 2;
 }
@@ -181,17 +183,6 @@
   margin-bottom: 0.5rem;
 }
 
-.cursor {
-  color: var(--accent-pink);
-  animation: blink 1s step-end infinite;
-}
-
-@keyframes blink {
-  50% {
-    opacity: 0;
-  }
-}
-
 .metric-label {
   font-size: 1.125rem;
   color: var(--text-tertiary);
@@ -247,7 +238,7 @@
   }
 
   .hero-title {
-    font-size: 3rem;
+    font-size: clamp(2rem, 10vw, 3rem);
   }
 
   .metric-value {
@@ -256,7 +247,8 @@
 
   .hero-stats {
     grid-template-columns: repeat(2, 1fr);
-    padding: 2rem;
+    gap: 1rem;
+    padding: 1.25rem;
   }
 
   .hero-subtitle {

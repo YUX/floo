@@ -1,172 +1,149 @@
 # Floo
 
-[![Language: Zig](https://img.shields.io/badge/language-Zig-orange.svg)](https://ziglang.org/)
-[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](build.zig.zon)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+Floo carries TCP connections and UDP datagrams through an encrypted TCP tunnel.
+Run `floos` on a reachable relay and `flooc` on the machine that dials it.
+The client initiates the tunnel in both directions.
 
-Floo is a small, fast tunneling toolkit for private services.
-
-- `floos` runs on a public server.
-- `flooc` runs near the private service or on your laptop.
-- Traffic is authenticated with a PSK and token, and encrypted with Noise XX plus AEAD ciphers by default.
-
-Use it to reach a private database, expose a home service through a VPS, or tunnel through a SOCKS5/HTTP CONNECT proxy.
-
-## Quick Start
-
-### 1. Get Floo
-
-Download a binary from the [latest release](https://github.com/YUX/floo/releases/latest), or build from source:
-
-```bash
-git clone https://github.com/YUX/floo.git
-cd floo
-zig build -Doptimize=ReleaseFast
-```
-
-Binaries are written to `zig-out/bin/`.
-
-The commands below assume a source build. If you downloaded a release archive, run `./floos` and `./flooc` from the extracted directory instead.
-
-### 2. Generate Credentials
-
-Use strong shared secrets. Floo refuses placeholder, default, short, and low-entropy credentials.
-
-```bash
-openssl rand -base64 32 # psk
-openssl rand -base64 24 # token
-```
-
-Use the same `psk` and `token` on both sides.
-
-### 3. Configure the Server
-
-Create `floos.toml` on the public machine:
-
-```toml
-bind = "0.0.0.0"
-port = 8443
-cipher = "aegis128l"
-psk = "REPLACE_WITH_OPENSSL_RAND_BASE64_32_OUTPUT"
-token = "REPLACE_WITH_OPENSSL_RAND_BASE64_24_OUTPUT"
-
-[services]
-# Forward mode: clients reach this private target through the tunnel.
-database = "10.0.0.5:5432"
-
-[reverse_services]
-# Reverse mode: the server exposes this public listener for a client-side service.
-media = "0.0.0.0:8096"
-```
-
-### 4. Configure the Client
-
-Create `flooc.toml` on the machine that will connect to `floos`:
-
-```toml
-server = "your-vps.example.com:8443"
-cipher = "aegis128l"
-psk = "REPLACE_WITH_OPENSSL_RAND_BASE64_32_OUTPUT"
-token = "REPLACE_WITH_OPENSSL_RAND_BASE64_24_OUTPUT"
-
-[services]
-# Forward mode: listen locally and route to server-side `database`.
-database = "127.0.0.1:5432"
-
-[reverse_services]
-# Reverse mode: serve traffic accepted by server-side `media`.
-media = "127.0.0.1:8096"
-```
-
-Use either `[services]`, `[reverse_services]`, or both.
-
-### 5. Validate and Run
-
-```bash
-./zig-out/bin/floos --doctor floos.toml
-./zig-out/bin/flooc --doctor flooc.toml
-
-./zig-out/bin/floos floos.toml
-./zig-out/bin/flooc flooc.toml
-```
-
-Test forward mode from the client side:
-
-```bash
-psql -h 127.0.0.1 -p 5432
-```
-
-Test reverse mode from the internet:
-
-```bash
-curl http://your-vps.example.com:8096
-```
-
-## Mental Model
-
-| Mode | Server config | Client config | Result |
+| Mode | Where users connect | Where Floo connects to the service | Example |
 |---|---|---|---|
-| Forward | `[services] database = "10.0.0.5:5432"` | `[services] database = "127.0.0.1:5432"` | Client connects to `127.0.0.1:5432` to reach `10.0.0.5:5432`. |
-| Reverse | `[reverse_services] media = "0.0.0.0:8096"` | `[reverse_services] media = "127.0.0.1:8096"` | Public users connect to the server on `:8096` to reach the client-side service. |
+| Forward TCP or UDP | Client | Relay | [Access a private database](examples/access-cloud-database/) |
+| Reverse TCP | Relay | Client | [Publish a home web server](examples/expose-home-server/) |
 
-## Useful Commands
+**Upgrading an existing installation?** Read the [migration guide](MIGRATION_NOTES.md)
+before restarting either peer. Use binaries from the same revision. Older builds
+can report the same version and behave differently under load.
 
-```bash
-zig build                         # debug build
-zig build -Doptimize=ReleaseFast  # optimized build
-zig build test                    # unit tests
-zig build release-all             # cross-platform release binaries
+## Get the binaries
 
-./zig-out/bin/floos --help
-./zig-out/bin/flooc --help
-./zig-out/bin/flooc --ping flooc.toml
-./zig-out/bin/floos --ping floos.toml
+Build from the repository root on Linux or macOS using **Zig 0.17.1**.
+Floo uses the Zig standard library and libc.
+
+```sh
+zig version
+zig build -Doptimize=fast
+bin=./zig-out/bin
+"$bin/floos" --version
+"$bin/flooc" --version
 ```
 
-## Common Options
+For a [prebuilt archive](https://github.com/YUX/floo/releases), choose a
+[compatible CPU target](packaging/README.md#choosing-a-cpu-target).
+Extract the archive, enter the directory containing `flooc` and `floos`, and
+set `bin=.` for the example below. The latest stable release may predate
+this guide. Check the README included with your download.
 
-```toml
-cipher = "aegis128l" # default; good on modern x86/ARM
+## Try a forward tunnel
+
+This example serves a single text file on loopback. The request travels from
+`curl` to the client on port 9001, through the relay on 8443 and finally to
+the HTTP server on 8000.
+
+Use the same shell where you set `bin`. You need Bash, OpenSSL, Python 3
+and curl. Make sure the three ports are free. The block creates private
+temporary files, prints `Hello through Floo` and cleans up on exit.
+
+```bash
+(
+  set -eu
+  umask 077
+  demo=$(mktemp -d)
+  trap '
+    kill "${client_pid:-}" "${relay_pid:-}" "${http_pid:-}" 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -rf "$demo"
+  ' EXIT
+
+  psk=$(openssl rand -base64 32)
+  token=$(openssl rand -base64 24)
+  cat > "$demo/floos.toml" <<SERVER
+bind = "127.0.0.1"
+port = 8443
+psk = "$psk"
+token = "$token"
+
+[services]
+web = "127.0.0.1:8000"
+SERVER
+
+  cat > "$demo/flooc.toml" <<CLIENT
+server = "127.0.0.1:8443"
+psk = "$psk"
+token = "$token"
+
+[services]
+web = "127.0.0.1:9001"
 
 [advanced]
-num_tunnels = 0 # 0 = auto scale to CPU count
-pin_threads = true
-io_batch_bytes = 131072
-proxy_url = "socks5://127.0.0.1:1080" # client-side proxy, optional
+num_tunnels = 1
+CLIENT
+
+  "$bin/floos" --check "$demo/floos.toml"
+  "$bin/flooc" --check "$demo/flooc.toml"
+  mkdir "$demo/public"
+  echo 'Hello through Floo' > "$demo/public/index.html"
+  python3 -m http.server 8000 --bind 127.0.0.1 --directory "$demo/public" &
+  http_pid=$!
+  "$bin/floos" "$demo/floos.toml" &
+  relay_pid=$!
+  "$bin/flooc" "$demo/flooc.toml" &
+  client_pid=$!
+
+  # Wait for the HTTP server before sending traffic through the tunnel.
+  fetch() {
+    curl --noproxy '*' -fs --max-time 5 --retry 5 --retry-connrefused --retry-delay 1 "$@"
+  }
+  fetch http://127.0.0.1:8000/ > /dev/null
+  fetch http://127.0.0.1:9001/
+)
 ```
 
-UDP services use `/udp`:
+## Configure a deployment
 
-```toml
-[services]
-dns = "8.8.8.8:53/udp"
+Start with the [matching templates](configs/README.md) or choose a
+[deployment example](examples/). The minimal templates demonstrate reverse
+TCP. The example above demonstrates forward TCP.
+
+- Generate a random pre-shared key (PSK) for the tunnel and a separate token
+  for forward services. Both peers must use the same cipher. The default is
+  AEGIS-128L. Plaintext mode exposes service tokens and all subsequent traffic.
+- Keep listeners on loopback unless remote access is intentional. Anyone who
+  can reach a service listener can use it without presenting Floo credentials.
+- Every authenticated client on a relay must be trusted to serve every reverse
+  target. Use separate relays and PSKs for different trust groups.
+- Restart after changing configuration or target DNS records. The client
+  looks up its relay or proxy again on reconnect.
+- UDP delivery is best effort. TCP closes both directions on EOF. See
+  [operating limits and measurements](AUDIT.md) before sizing a deployment.
+
+## Diagnose a connection
+
+`floos` and `flooc` default to `floos.toml` and `flooc.toml` in the working
+directory. Pass a file path to override the default. Use `--help` for options.
+
+| Command or signal | What it checks or changes |
+|---|---|
+| `--check FILE` | Validate locally and report the cipher implementation without opening sockets |
+| `--doctor FILE` | Reserve listeners temporarily, connect to TCP targets and resolve UDP targets. The client also handshakes with the running relay |
+| `flooc --ping FILE` | Measure relay connection and handshake time |
+| `floos --ping FILE` | Probe TCP targets and resolve UDP targets and reverse listener addresses |
+| `SIGUSR1` | Print throughput, UDP counters, admission drops and optional encryption timing to stderr |
+| `SIGINT` or `SIGTERM` | Stop and join workers |
+
+Run `--doctor` before starting the corresponding process. An existing process
+can already hold the required ports. Use `--check` while it is running.
+Set `FLOO_PROFILE_ENCRYPT=1` at startup to collect encryption timing.
+
+## Development
+
+```sh
+zig fmt --check src build.zig build.zig.zon
+zig build test
+zig build test -Doptimize=safe
+./scripts/e2e.sh                 # Python 3.9+, local sockets
+./scripts/perf_matrix.sh --smoke # also requires iperf3
+zig build release-all            # nine Linux and macOS targets
 ```
 
-Per-service tokens are supported:
-
-```toml
-token = "REPLACE_WITH_DEFAULT_TOKEN"
-
-[services]
-database = "10.0.0.5:5432"
-database.token = "REPLACE_WITH_DATABASE_TOKEN"
-```
-
-## Examples
-
-Complete examples live in [examples/](examples/):
-
-- [access-cloud-database](examples/access-cloud-database/)
-- [expose-home-server](examples/expose-home-server/)
-- [expose-multiple-services](examples/expose-multiple-services/)
-- [multi-client-loadbalancing](examples/multi-client-loadbalancing/)
-- [reverse-forwarding-emby](examples/reverse-forwarding-emby/)
-- [through-corporate-proxy](examples/through-corporate-proxy/)
-
-Template configs live in [configs/](configs/).
-
-## Requirements
-
-- Zig 0.16.0 to build from source
-- Linux or macOS for current release targets
-- Apache-2.0 License; see [LICENSE](LICENSE)
+[Technical audit](AUDIT.md) · [Benchmark guide](bench/README.md) ·
+[Packaging](packaging/README.md) · [Website](website/README.md) ·
+[Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE)

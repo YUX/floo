@@ -1,0 +1,22 @@
+pkgname=floo
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="TCP and UDP tunneling client and server written in Zig"
+arch=('x86_64' 'aarch64')
+url="https://github.com/YUX/floo"
+license=('Apache-2.0')
+depends=('glibc')
+provides=('flooc' 'floos')
+conflicts=('floo-git')
+source_x86_64=("floo-${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/floo-x86_64-linux-gnu.tar.gz")
+source_aarch64=("floo-${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/floo-aarch64-linux-gnu.tar.gz")
+sha256sums_x86_64=('@x86_64-linux-gnu@')
+sha256sums_aarch64=('@aarch64-linux-gnu@')
+
+package() {
+    cd "${srcdir}/${CARCH}-linux-gnu"
+    install -Dm755 -t "${pkgdir}/usr/bin" flooc floos
+    install -Dm644 -t "${pkgdir}/usr/share/doc/${pkgname}" README.md
+    install -Dm644 -t "${pkgdir}/usr/share/doc/${pkgname}/examples" configs/*.toml
+    install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" LICENSE
+}

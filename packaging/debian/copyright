@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: floo
-Upstream-Contact: Your Name <your.email@example.com>
+Upstream-Contact: Floo contributors <YUX@users.noreply.github.com>
 Source: https://github.com/YUX/floo
 
 Files: *

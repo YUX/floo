@@ -1,39 +1,35 @@
-# Zig build artifacts
-zig-out/
-zig-cache/
+# Build and packaging outputs
 .zig-cache/
-
-# Build directories
+zig-cache/
+zig-out/
 build/
 dist/
-
-# Editor directories and files
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Test and log files
+/release-assets/
+__pycache__/
+*.py[cod]
 *.log
 
-# User-specific configs (keep out of repo)
+# Local credentials and generated test configurations
+.env
+.env.*
+!.env.example
+/flooc.toml
+/floos.toml
+/configs/flooc.toml
+/configs/floos.toml
 *-emby.toml
 *-minimal.toml
 EMBY_*.md
 EMBY_*.txt
 QUICKSTART_EMBY.md
-
-# Test configurations
 test-*.toml
 
-# Build artifacts
-build-deb/
+# Editor and OS state
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 .DS_Store
-
-# Claude Code runtime lock
+Thumbs.db
 .claude/scheduled_tasks.lock

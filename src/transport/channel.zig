@@ -9,34 +9,7 @@ const build_options = @import("build_options");
 /// Role of the endpoint for version exchange and handshake semantics.
 pub const Role = enum { server, client };
 
-/// Optional metrics collected while establishing a secure channel.
-pub const HandshakeMetrics = struct {
-    elapsed_ns: i128 = 0,
-};
-
-/// Shared encryption stats so callers can aggregate profile data.
-pub const EncryptionStats = struct {
-    total_ns: *std.atomic.Value(u64),
-    calls: *std.atomic.Value(u64),
-
-    pub fn record(self: EncryptionStats, delta: u64) void {
-        _ = self.total_ns.fetchAdd(delta, .monotonic);
-        _ = self.calls.fetchAdd(1, .monotonic);
-    }
-};
-
-pub const ThroughputStats = struct {
-    tx_bytes: *std.atomic.Value(u64),
-    rx_bytes: *std.atomic.Value(u64),
-
-    pub fn recordTx(self: ThroughputStats, amount: usize) void {
-        _ = self.tx_bytes.fetchAdd(@intCast(amount), .monotonic);
-    }
-
-    pub fn recordRx(self: ThroughputStats, amount: usize) void {
-        _ = self.rx_bytes.fetchAdd(@intCast(amount), .monotonic);
-    }
-};
+const Stats = @import("../diagnostics.zig").Stats;
 
 pub const ChannelInit = struct {
     allocator: std.mem.Allocator,
@@ -49,368 +22,366 @@ pub const ChannelInit = struct {
     static_keypair: std.crypto.dh.X25519.KeyPair,
     role: Role,
     version: []const u8 = build_options.version,
-    stats: ?EncryptionStats = null,
-    throughput: ?ThroughputStats = null,
-    handshake_metrics: ?*HandshakeMetrics = null,
+    stats: ?*Stats = null,
+    profile: bool = false,
 };
 
-/// Bidirectional encrypted transport over a TCP Stream.
-///
-/// Encrypt is lock-free: send seq is a `fetchAdd`, then AEAD runs without
-/// the write mutex. Prepared frames queue under `send_mutex` and flush in
-/// one `writev` so several ready streams share a syscall. Bytes stay ordered.
+/// A bounded ring for the unsent suffix of nonblocking writes. Healthy sockets
+/// allocate nothing. A slow reader can force growth but cannot make us move the
+/// entire backlog every time a few more bytes become writable.
+pub const PendingWrites = struct {
+    storage: []u8 = &.{},
+    head: usize = 0,
+    count: usize = 0,
+
+    pub fn deinit(self: *PendingWrites, allocator: std.mem.Allocator) void {
+        allocator.free(self.storage);
+    }
+
+    pub fn len(self: *const PendingWrites) usize {
+        return self.count;
+    }
+
+    pub fn hasPending(self: *const PendingWrites) bool {
+        return self.count != 0;
+    }
+
+    fn first(self: *const PendingWrites) []const u8 {
+        const tail = self.storage[self.head..];
+        return tail[0..@min(tail.len, self.count)];
+    }
+
+    pub fn drain(self: *PendingWrites, fd: std.posix.fd_t) !void {
+        if (!self.hasPending()) return;
+        const n = try common.writeSome(fd, self.first());
+        self.head += n;
+        self.count -= n;
+        if (self.head == self.storage.len or self.count == 0) self.head = 0;
+    }
+
+    pub fn append(self: *PendingWrites, allocator: std.mem.Allocator, data: []const u8, limit: usize) !void {
+        try self.reserve(allocator, data.len, limit);
+        self.appendReserved(data);
+    }
+
+    fn appendReserved(self: *PendingWrites, data: []const u8) void {
+        std.debug.assert(data.len <= self.storage.len - self.count);
+        var tail = self.head + self.count;
+        if (tail >= self.storage.len) tail -= self.storage.len;
+        const n = @min(data.len, self.storage.len - tail);
+        @memcpy(self.storage[tail..][0..n], data[0..n]);
+        @memcpy(self.storage[0 .. data.len - n], data[n..]);
+        self.count += data.len;
+    }
+
+    fn reserve(self: *PendingWrites, allocator: std.mem.Allocator, extra: usize, limit: usize) !void {
+        if (extra > limit -| self.count) return error.WriteQueueFull;
+        if (extra <= self.storage.len - self.count) return;
+        const grown = @max(4096, self.storage.len *| 2, self.count + extra);
+        const storage = try allocator.alloc(u8, @min(limit, grown));
+        const part = self.first();
+        @memcpy(storage[0..part.len], part);
+        @memcpy(storage[part.len..self.count], self.storage[0 .. self.count - part.len]);
+        allocator.free(self.storage);
+        self.storage = storage;
+        self.head = 0;
+    }
+
+    /// A short write may stop inside either header or payload. Retain only
+    /// bytes beyond the accepted prefix, before caller buffers are reused.
+    fn appendFrames(self: *PendingWrites, allocator: std.mem.Allocator, frames: []const common.OutgoingFrame, written: usize, total: usize) !void {
+        try self.reserve(allocator, total - written, Channel.pending_limit);
+        var skip = written;
+        const start = self.count;
+        for (frames) |frame| {
+            var header: [protocol.ENCRYPTED_PREFIX_SIZE]u8 = undefined;
+            for ([_][]const u8{ common.frameHeader(&header, frame), frame.payload }) |part| {
+                if (skip >= part.len) {
+                    skip -= part.len;
+                } else {
+                    self.appendReserved(part[skip..]);
+                    skip = 0;
+                }
+            }
+        }
+        std.debug.assert(self.count == start + total - written);
+    }
+};
+
+/// A channel belongs to exactly one event loop. Controls, datagrams and DATA
+/// are encrypted and written there in order. The poll loop pauses side reads
+/// while waiting for tunnel POLLOUT.
 pub const Channel = struct {
     allocator: std.mem.Allocator,
-    io: Io,
-    stream: Io.net.Stream,
-    reader: *Io.Reader,
-    writer: *Io.Writer,
-    encryption_enabled: bool,
-    send_cipher: ?noise.TransportCipher,
-    recv_cipher: ?noise.TransportCipher,
-    send_mutex: common.HotMutex,
-    /// Already-encrypted frames waiting for one coalesced `writev`.
-    /// Payloads must stay valid until `flushSendBatch`.
-    pending_payloads: [common.MAX_WRITEV_FRAMES][]const u8 = undefined,
-    pending_seqs: [common.MAX_WRITEV_FRAMES]?u64 = undefined,
-    pending_tx: [common.MAX_WRITEV_FRAMES]usize = undefined,
-    pending_count: u8 = 0,
-    stats: ?EncryptionStats,
-    throughput: ?ThroughputStats,
+    fd: std.posix.fd_t,
+    keys: ?noise.HandshakeResult = null,
+    stats: ?*Stats = null,
+    profile: bool = false,
+
+    frames: [common.MAX_WRITEV_FRAMES]common.OutgoingFrame = undefined,
+    frame_count: usize = 0,
+    batch_bytes: usize = 0,
+    unreported_tx: usize = 0,
+    pending: PendingWrites = .{},
+
+    // Flush at 1 MiB. A batch can overshoot by one maximum frame. Reserve
+    // an extra MiB for controls during backpressure.
+    pub const batch_target = protocol.MAX_FRAME_SIZE;
+    const pending_limit = batch_target + protocol.ENCRYPTED_PREFIX_SIZE + 2 * protocol.MAX_FRAME_SIZE;
 
     pub fn init(params: ChannelInit) !Channel {
-        var send_cipher: ?noise.TransportCipher = null;
-        var recv_cipher: ?noise.TransportCipher = null;
-
-        const encryption_enabled = !std.mem.eql(u8, params.cipher, "none");
-
-        if (encryption_enabled) {
-            const cipher_type = noise.CipherType.fromString(params.cipher) catch return error.InvalidCipher;
-
-            var handshake_timer_start: i128 = 0;
-            if (params.handshake_metrics) |_| {
-                handshake_timer_start = common.nanoTimestamp();
-            }
-
-            const handshake = noise.noiseXXHandshake(
+        var self = Channel{
+            .allocator = params.allocator,
+            .fd = params.stream.socket.handle,
+            .stats = params.stats,
+            .profile = params.profile and params.stats != null,
+        };
+        errdefer self.deinit();
+        if (std.mem.eql(u8, params.cipher, "none")) {
+            noise.plaintextPskHandshake(params.io, params.reader, params.writer, params.role == .client, params.psk) catch |err| return handshakeError(err);
+        } else {
+            const cipher = try noise.CipherType.fromString(params.cipher);
+            self.keys = noise.noiseXXHandshake(
                 params.io,
                 params.reader,
                 params.writer,
-                cipher_type,
+                cipher,
                 params.role == .client,
                 params.static_keypair,
                 params.psk,
-            ) catch |err| switch (err) {
-                error.MissingPsk, error.AuthenticationFailed => return err,
-                else => return error.HandshakeFailed,
-            };
-
-            if (params.handshake_metrics) |metrics| {
-                const stop = common.nanoTimestamp();
-                metrics.elapsed_ns = stop - handshake_timer_start;
-            }
-
-            send_cipher = handshake.send_cipher;
-            recv_cipher = handshake.recv_cipher;
-
-            try exchangeVersions(
-                params.reader,
-                params.writer,
-                params.role,
-                &send_cipher.?,
-                &recv_cipher.?,
-                params.version,
-                params.allocator,
-            );
-        } else {
-            var handshake_timer_start: i128 = 0;
-            if (params.handshake_metrics) |_| {
-                handshake_timer_start = common.nanoTimestamp();
-            }
-            noise.plaintextPskHandshake(
-                params.io,
-                params.reader,
-                params.writer,
-                params.role == .client,
-                params.psk,
-            ) catch |err| switch (err) {
-                error.MissingPsk, error.AuthenticationFailed => return err,
-                else => return error.HandshakeFailed,
-            };
-            if (params.handshake_metrics) |metrics| {
-                const stop = common.nanoTimestamp();
-                metrics.elapsed_ns = stop - handshake_timer_start;
-            }
+            ) catch |err| return handshakeError(err);
         }
+        if (self.keys) |*keys| try exchangeVersions(params.reader, params.writer, params.role, keys, params.version);
+        return self;
+    }
 
-        return Channel{
-            .allocator = params.allocator,
-            .io = params.io,
-            .stream = params.stream,
-            .reader = params.reader,
-            .writer = params.writer,
-            .encryption_enabled = encryption_enabled,
-            .send_cipher = send_cipher,
-            .recv_cipher = recv_cipher,
-            .send_mutex = .{},
-            .stats = params.stats,
-            .throughput = params.throughput,
+    fn handshakeError(err: anyerror) error{ MissingPsk, AuthenticationFailed, HandshakeFailed } {
+        return switch (err) {
+            error.MissingPsk, error.AuthenticationFailed => |e| e,
+            else => error.HandshakeFailed,
         };
     }
 
     pub fn deinit(self: *Channel) void {
-        self.* = undefined;
+        if (self.keys) |*keys| keys.deinit();
+        self.pending.deinit(self.allocator);
     }
 
     pub fn isEncrypted(self: *const Channel) bool {
-        return self.encryption_enabled;
+        return self.keys != null;
     }
 
-    /// Send an immutable payload. Encrypt is lock-free; writev is serialized.
-    /// Flushes any queued DATA first so control frames stay in order.
+    /// Small, immutable controls can be released when this method returns.
     pub fn sendCopy(self: *Channel, payload: []const u8) !void {
-        if (!self.encryption_enabled) {
-            self.send_mutex.lock();
-            defer self.send_mutex.unlock();
-            try self.enqueueLocked(payload, null, payload.len);
-            try self.flushLocked();
-            return;
-        }
-
-        var stack: [common.CONTROL_MSG_BUFFER_SIZE + noise.TAG_LEN]u8 = undefined;
-        var heap: ?[]u8 = null;
-        defer if (heap) |buf| self.allocator.free(buf);
-
-        const required_len = payload.len + noise.TAG_LEN;
-        const target_buf = if (required_len <= stack.len)
-            stack[0..required_len]
-        else blk: {
-            heap = try self.allocator.alloc(u8, required_len);
-            break :blk heap.?;
-        };
-
-        @memcpy(target_buf[0..payload.len], payload);
-        const seq, const encrypted_slice = try self.encryptInPlace(target_buf, payload.len);
-        self.send_mutex.lock();
-        defer self.send_mutex.unlock();
-        try self.enqueueLocked(encrypted_slice, seq, payload.len);
-        try self.flushLocked();
+        var scratch: [tunnel.CONNECT_BUFFER_SIZE + noise.TAG_LEN]u8 = undefined;
+        if (payload.len > tunnel.CONNECT_BUFFER_SIZE) return error.ControlTooLarge;
+        try self.enqueue(payload, &scratch);
+        try self.flushSendBatch();
     }
 
-    /// Encrypt (lock-free), queue, then flush. Used by UDP and one-shot sends.
     pub fn sendDataInPlace(self: *Channel, buffer: []u8, payload_len: usize) !void {
         try self.queueDataInPlace(buffer, payload_len);
         try self.flushSendBatch();
     }
 
-    /// Encrypt (lock-free) then append under `send_mutex` without writev.
-    /// Caller must `flushSendBatch` before mutating `buffer`.
+    /// Caller retains each buffer until flushSendBatch returns.
     pub fn queueDataInPlace(self: *Channel, buffer: []u8, payload_len: usize) !void {
-        const slice, const seq = try self.prepareSendSlice(buffer, payload_len);
-        self.send_mutex.lock();
-        defer self.send_mutex.unlock();
-        try self.enqueueLocked(slice, seq, payload_len);
+        if (payload_len > buffer.len) return error.BufferTooSmall;
+        try self.enqueue(buffer[0..payload_len], buffer);
     }
 
-    /// Write every queued frame in one `writev` (or a short-write resume).
+    fn enqueue(self: *Channel, payload: []const u8, scratch: []u8) !void {
+        if (payload.len > protocol.MAX_FRAME_SIZE) return error.FrameTooLarge;
+        var frame = common.OutgoingFrame{ .payload = payload, .seq = null };
+        if (self.keys) |*keys| {
+            const len = payload.len + noise.TAG_LEN;
+            if (len > scratch.len) return error.BufferTooSmall;
+            const start = if (self.profile) common.nanoTimestamp() else 0;
+            frame.seq = try keys.send_cipher.seal(payload, scratch[0..len]);
+            if (self.profile) {
+                Stats.add(&self.stats.?.ns, @intCast(@max(0, common.nanoTimestamp() - start)));
+                Stats.add(&self.stats.?.calls, 1);
+            }
+            frame.payload = scratch[0..len];
+        }
+
+        self.frames[self.frame_count] = frame;
+        self.frame_count += 1;
+        self.batch_bytes += frame.payload.len + if (frame.seq != null) protocol.ENCRYPTED_PREFIX_SIZE else protocol.PLAIN_PREFIX_SIZE;
+        self.unreported_tx += payload.len;
+        if (self.frame_count == self.frames.len or self.batch_bytes >= batch_target) try self.flushSendBatch();
+    }
+
     pub fn flushSendBatch(self: *Channel) !void {
-        self.send_mutex.lock();
-        defer self.send_mutex.unlock();
-        try self.flushLocked();
-    }
-
-    fn enqueueLocked(self: *Channel, payload: []const u8, seq: ?u64, tx_len: usize) !void {
-        if (self.pending_count == common.MAX_WRITEV_FRAMES) {
-            try self.flushLocked();
-        }
-        const i = self.pending_count;
-        self.pending_payloads[i] = payload;
-        self.pending_seqs[i] = seq;
-        self.pending_tx[i] = tx_len;
-        self.pending_count = i + 1;
-    }
-
-    fn flushLocked(self: *Channel) !void {
-        const n = self.pending_count;
-        if (n == 0) return;
-
-        var frames: [common.MAX_WRITEV_FRAMES]common.OutgoingFrame = undefined;
-        var txs: [common.MAX_WRITEV_FRAMES]usize = undefined;
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
-            frames[i] = .{ .payload = self.pending_payloads[i], .seq = self.pending_seqs[i] };
-            txs[i] = self.pending_tx[i];
-        }
-        self.pending_count = 0;
-        try common.writeFramesDirect(self.stream.socket.handle, frames[0..n]);
-        i = 0;
-        while (i < n) : (i += 1) {
-            self.recordTx(txs[i]);
+        if (self.frame_count == 0) return;
+        const frames = self.frames[0..self.frame_count];
+        const total = self.batch_bytes;
+        self.frame_count = 0;
+        self.batch_bytes = 0;
+        const n = if (self.hasPending()) 0 else try common.writeFramesSome(self.fd, frames);
+        if (n != total) {
+            try self.pending.appendFrames(self.allocator, frames, n, total);
+        } else {
+            self.reportTx();
         }
     }
 
-    /// Decrypt a decoded wire frame in place. Plaintext path records Rx.
+    pub fn hasPending(self: *const Channel) bool {
+        return self.pending.hasPending();
+    }
+
+    pub fn drainPending(self: *Channel) !void {
+        try self.pending.drain(self.fd);
+        if (!self.hasPending() and self.frame_count == 0) self.reportTx();
+    }
+
+    fn reportTx(self: *Channel) void {
+        if (self.stats) |stats| Stats.add(&stats.tx, self.unreported_tx);
+        self.unreported_tx = 0;
+    }
+
     pub fn decryptFrameInPlace(self: *Channel, frame: protocol.WireFrame) ![]const u8 {
-        if (!self.encryption_enabled) {
-            self.recordRx(frame.payload.len);
-            return frame.payload;
-        }
-
-        if (frame.payload.len < noise.TAG_LEN) {
-            return error.InvalidFrame;
-        }
-        if (frame.seq >= noise.MAX_NONCE) {
-            return error.NonceExhausted;
-        }
-
-        const plaintext_len = frame.payload.len - noise.TAG_LEN;
-
-        if (self.recv_cipher) |*cipher| {
-            try cipher.decrypt(frame.payload, frame.payload[0..plaintext_len], frame.seq, &frame.aad);
-        } else {
-            return error.CipherUnavailable;
-        }
-        self.recordRx(plaintext_len);
-        return frame.payload[0..plaintext_len];
-    }
-
-    fn prepareSendSlice(self: *Channel, buffer: []u8, payload_len: usize) !struct { []u8, ?u64 } {
-        if (!self.encryption_enabled) {
-            if (payload_len > buffer.len) return error.BufferTooSmall;
-            return .{ buffer[0..payload_len], null };
-        }
-
-        if (buffer.len < payload_len + noise.TAG_LEN) {
-            return error.BufferTooSmall;
-        }
-
-        const seq, const slice = try self.encryptInPlace(buffer, payload_len);
-        return .{ slice, seq };
-    }
-
-    fn encryptInPlace(self: *Channel, buffer: []u8, payload_len: usize) !struct { u64, []u8 } {
-        const encrypted_len = payload_len + noise.TAG_LEN;
-        const cipher_ptr = if (self.send_cipher) |*cipher| cipher else return error.CipherUnavailable;
-
-        const seq = cipher_ptr.nonce.fetchAdd(1, .monotonic);
-        if (seq >= noise.MAX_NONCE) return error.NonceExhausted;
-
-        const aad = protocol.makeAad(@intCast(encrypted_len), seq);
-
-        if (self.stats) |stats| {
-            const start_ns = common.nanoTimestamp();
-            try cipher_ptr.encrypt(buffer[0..payload_len], buffer[0..encrypted_len], seq, &aad);
-            const end_ns = common.nanoTimestamp();
-            const delta: u64 = @intCast(end_ns - start_ns);
-            stats.record(delta);
-        } else {
-            try cipher_ptr.encrypt(buffer[0..payload_len], buffer[0..encrypted_len], seq, &aad);
-        }
-
-        return .{ seq, buffer[0..encrypted_len] };
-    }
-
-    fn recordTx(self: *Channel, amount: usize) void {
-        if (self.throughput) |stats| {
-            stats.recordTx(amount);
-        }
-    }
-
-    fn recordRx(self: *Channel, amount: usize) void {
-        if (self.throughput) |stats| {
-            stats.recordRx(amount);
-        }
+        if (self.isEncrypted() != frame.encrypted) return error.InvalidFrame;
+        const payload = if (self.keys) |*keys| try keys.recv_cipher.open(frame) else frame.payload;
+        if (self.stats) |stats| Stats.add(&stats.rx, payload.len);
+        return payload;
     }
 };
 
-fn exchangeVersions(
-    reader: *Io.Reader,
-    writer: *Io.Writer,
-    role: Role,
-    send_cipher: *noise.TransportCipher,
-    recv_cipher: *noise.TransportCipher,
-    local_version: []const u8,
-    allocator: std.mem.Allocator,
-) !void {
-    var encrypted_buf: [512]u8 = undefined;
-    var plaintext_buf: [256]u8 = undefined;
+fn exchangeVersions(reader: *Io.Reader, writer: *Io.Writer, role: Role, keys: *noise.HandshakeResult, version: []const u8) !void {
+    if (role == .client) try sendVersion(writer, &keys.send_cipher, version);
 
-    switch (role) {
-        .server => {
-            const frame = try receiveEncryptedFrameInto(reader, &encrypted_buf);
-            const plaintext = try decryptVersionFrameInto(recv_cipher, frame, &plaintext_buf);
-            try validateVersion(allocator, plaintext, local_version);
-            try sendVersionFrame(writer, send_cipher, local_version, &plaintext_buf, &encrypted_buf);
-        },
-        .client => {
-            try sendVersionFrame(writer, send_cipher, local_version, &plaintext_buf, &encrypted_buf);
-            const frame = try receiveEncryptedFrameInto(reader, &encrypted_buf);
-            const plaintext = try decryptVersionFrameInto(recv_cipher, frame, &plaintext_buf);
-            try validateVersion(allocator, plaintext, local_version);
-        },
-    }
-}
-
-const ReceivedFrame = struct {
-    seq: u64,
-    payload: []u8,
-    aad: [protocol.AAD_SIZE]u8,
-};
-
-fn receiveEncryptedFrameInto(reader: *Io.Reader, buffer: []u8) !ReceivedFrame {
-    var prefix: [protocol.ENCRYPTED_PREFIX_SIZE]u8 = undefined;
-    try common.recvAll(reader, &prefix);
-    const frame_len = std.mem.readInt(u32, prefix[0..4], .big);
-    const seq = std.mem.readInt(u64, prefix[4..12], .big);
-    if (frame_len > buffer.len) return error.FrameTooLarge;
-    const payload = buffer[0..frame_len];
-    try common.recvAll(reader, payload);
-    return .{
-        .seq = seq,
-        .payload = payload,
+    var prefix: [protocol.AAD_SIZE]u8 = undefined;
+    try reader.readSliceAll(&prefix);
+    const len = std.mem.readInt(u32, prefix[0..4], .big);
+    var buf: [tunnel.VERSION_BUFFER_SIZE + noise.TAG_LEN]u8 = undefined;
+    if (len > buf.len) return error.FrameTooLarge;
+    try reader.readSliceAll(buf[0..len]);
+    const plaintext = try keys.recv_cipher.open(.{
+        .seq = std.mem.readInt(u64, prefix[4..12], .big),
+        .payload = buf[0..len],
         .aad = prefix,
-    };
+        .encrypted = true,
+    });
+    const msg = try tunnel.VersionMsg.decodeRef(plaintext);
+    if (!std.mem.eql(u8, msg.version, version)) return error.VersionMismatch;
+    if (role == .server) try sendVersion(writer, &keys.send_cipher, version);
 }
 
-fn decryptVersionFrameInto(
-    cipher: *noise.TransportCipher,
-    frame: ReceivedFrame,
-    output: []u8,
-) ![]const u8 {
-    if (frame.payload.len < noise.TAG_LEN) return error.InvalidFrame;
-    const plaintext_len = frame.payload.len - noise.TAG_LEN;
-    if (plaintext_len > output.len) return error.FrameTooLarge;
-    try cipher.decrypt(frame.payload, output[0..plaintext_len], frame.seq, &frame.aad);
-    return output[0..plaintext_len];
-}
-
-fn sendVersionFrame(
-    writer: *Io.Writer,
-    cipher: *noise.TransportCipher,
-    version: []const u8,
-    plain_buf: []u8,
-    encrypted_buf: []u8,
-) !void {
-    const msg = tunnel.VersionMsg{ .version = version };
-    const plain_len = try msg.encodeInto(plain_buf);
-
-    const encrypted_len = plain_len + noise.TAG_LEN;
-    if (encrypted_len > encrypted_buf.len) return error.FrameTooLarge;
-
-    const seq = cipher.nonce.fetchAdd(1, .monotonic);
-    if (seq >= noise.MAX_NONCE) return error.NonceExhausted;
-    const aad = protocol.makeAad(@intCast(encrypted_len), seq);
-    try cipher.encrypt(plain_buf[0..plain_len], encrypted_buf[0..encrypted_len], seq, &aad);
-
-    try common.writeFrame(writer, encrypted_buf[0..encrypted_len], seq);
+fn sendVersion(writer: *Io.Writer, cipher: *noise.TransportCipher, version: []const u8) !void {
+    var buf: [tunnel.VERSION_BUFFER_SIZE + noise.TAG_LEN]u8 = undefined;
+    const len = try (tunnel.VersionMsg{ .version = version }).encodeInto(&buf);
+    const encrypted = buf[0 .. len + noise.TAG_LEN];
+    const seq = try cipher.seal(buf[0..len], encrypted);
+    try common.writeFrame(writer, encrypted, seq);
     try writer.flush();
 }
 
-fn validateVersion(allocator: std.mem.Allocator, payload: []const u8, expected: []const u8) !void {
-    const msg = try tunnel.VersionMsg.decode(payload, allocator);
-    defer allocator.free(msg.version);
-
-    if (!std.mem.eql(u8, msg.version, expected)) {
-        return error.VersionMismatch;
+test "resume every possible short write across mixed frame boundaries" {
+    const frames = [_]common.OutgoingFrame{
+        .{ .payload = "hello", .seq = null },
+        .{ .payload = "tagged", .seq = 0x0102030405060708 },
+        .{ .payload = "", .seq = null },
+    };
+    const wire = "\x00\x00\x00\x05hello" ++
+        "\x00\x00\x00\x06\x01\x02\x03\x04\x05\x06\x07\x08tagged" ++
+        "\x00\x00\x00\x00";
+    const allocator = std.testing.allocator;
+    for (0..wire.len + 1) |written| {
+        var pending: PendingWrites = .{};
+        defer pending.deinit(allocator);
+        try pending.append(allocator, "prior", 5);
+        try pending.appendFrames(allocator, &frames, written, wire.len);
+        try std.testing.expectEqualStrings("prior", pending.first()[0..5]);
+        try std.testing.expectEqualStrings(wire[written..], pending.first()[5..]);
     }
+}
+
+test "pending write limit counts only unsent bytes" {
+    const allocator = std.testing.allocator;
+    var pending: PendingWrites = .{};
+    defer pending.deinit(allocator);
+    try pending.append(allocator, "abcde", 5);
+    pending.head = 3;
+    pending.count = 2;
+    try std.testing.expectError(error.WriteQueueFull, pending.append(allocator, "fghi", 5));
+    try pending.append(allocator, "fgh", 5);
+    try std.testing.expectEqual(5, pending.len());
+    try std.testing.expectEqualStrings("de", pending.first());
+    try std.testing.expectEqualStrings("fgh", pending.storage[0..3]);
+    try pending.append(allocator, "ij", 8);
+    try std.testing.expectEqualStrings("defghij", pending.first());
+}
+
+test "backpressure preserves encrypted batches and subsequent control frames" {
+    const allocator = std.testing.allocator;
+    var fds: [2]std.posix.fd_t = undefined;
+    try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+    try common.setNonblocking(fds[0], true);
+    try common.setNonblocking(fds[1], true);
+    try std.posix.setsockopt(fds[0], std.posix.SOL.SOCKET, std.posix.SO.SNDBUF, &std.mem.toBytes(@as(c_int, 4096)));
+
+    const cipher = noise.TransportCipher.init(@splat(0x5a), .chacha20poly1305);
+    var channel = Channel{
+        .fd = fds[0],
+        .allocator = allocator,
+        .keys = .{ .send_cipher = cipher, .recv_cipher = cipher },
+    };
+    defer channel.deinit();
+
+    const size = 256 * 1024;
+    const body = try allocator.alloc(u8, size + noise.TAG_LEN);
+    defer allocator.free(body);
+    @memset(body, 'b');
+    try channel.queueDataInPlace(body, size);
+    try channel.sendCopy("middle");
+    try std.testing.expect(channel.hasPending());
+    @memset(body, 0);
+    try channel.sendCopy("end");
+
+    var decoder = try protocol.FrameDecoder.init(allocator);
+    defer decoder.deinit();
+    const total = size + "middle".len + "end".len + 3 * (noise.TAG_LEN + protocol.AAD_SIZE);
+    for (0..4096) |_| {
+        try channel.drainPending();
+        const n = std.posix.read(fds[1], decoder.pendingTail()) catch |err| switch (err) {
+            error.WouldBlock => continue,
+            else => return err,
+        };
+        decoder.commitWrite(n);
+        if (decoder.write_pos == total) break;
+    }
+    try std.testing.expect(!channel.hasPending());
+    try std.testing.expectEqual(total, decoder.write_pos);
+    const first = (try decoder.decodeMut(true)).?;
+    @memset(body, 'b');
+    try std.testing.expectEqualSlices(u8, body[0..size], try channel.decryptFrameInPlace(first));
+    for ([_][]const u8{ "middle", "end" }) |expected| {
+        try std.testing.expectEqualStrings(expected, try channel.decryptFrameInPlace((try decoder.decodeMut(true)).?));
+    }
+    try std.testing.expectEqual(@as(?protocol.WireFrame, null), try decoder.decodeMut(true));
+}
+
+test "version exchange requires an exact match and consumes sequence zero" {
+    var wire: [128]u8 = undefined;
+    var incoming = Io.Writer.fixed(&wire);
+    const cipher = noise.TransportCipher.init(@splat(0x41), .aegis128l);
+    var sender = cipher;
+    try sendVersion(&incoming, &sender, "0.3.0");
+
+    var reply: [128]u8 = undefined;
+    var outgoing = Io.Writer.fixed(&reply);
+    var reader = Io.Reader.fixed(wire[0..incoming.end]);
+    var keys = noise.HandshakeResult{ .send_cipher = cipher, .recv_cipher = cipher };
+    try std.testing.expectError(error.VersionMismatch, exchangeVersions(&reader, &outgoing, .server, &keys, "0.3.1"));
+    try std.testing.expectEqual(0, outgoing.end);
+    keys.recv_cipher = cipher;
+    reader = .fixed(wire[0..incoming.end]);
+    try exchangeVersions(&reader, &outgoing, .server, &keys, "0.3.0");
+    try std.testing.expectEqual(1, keys.send_cipher.next_seq);
+    try std.testing.expectEqual(1, keys.recv_cipher.next_seq);
+    reader = .fixed(wire[0..incoming.end]);
+    try std.testing.expectError(error.InvalidSequence, exchangeVersions(&reader, &outgoing, .server, &keys, "0.3.0"));
 }

@@ -2,230 +2,108 @@ name: Release
 
 on:
   push:
-    branches: [main]
-    tags:
-      - 'v*'
-  pull_request:
-    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      nightly:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   test:
-    name: Run Tests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+    uses: ./.github/workflows/ci.yml
 
-      - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
-        with:
-          version: 0.16.0
-
-      - name: Run tests
-        run: zig build test
-
-      - name: Build and test native
-        run: |
-          zig build -Doptimize=ReleaseFast
-          ./zig-out/bin/flooc --version
-          ./zig-out/bin/floos --version
-
-  cross-compile:
-    name: Cross-Compile Release Binaries
+  package:
     runs-on: ubuntu-latest
     needs: test
-    if: github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check tag against package manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(awk -F'"' '/\.version =/ {print $2}' build.zig.zon)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Expected v$version"; exit 1; }
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
-
-      - name: Build all platforms
+          version: 0.17.1
+          cache-key: release
+      - run: zig build release-all -j2
+      - run: ./packaging/package-release.py zig-out/release release-assets
+      - name: Verify archives and stage native packages
         run: |
-          zig build release-all
-
-          echo "Built binaries:"
-          find zig-out/release -maxdepth 2 -type f \( -name "flooc*" -o -name "floos*" \) | sort
-
-      - name: Package artifacts
-        env:
-          RELEASE_TARGETS: |
-            x86_64-linux-gnu
-            x86_64-linux-gnu-haswell
-            x86_64-linux-musl
-            aarch64-linux-gnu
-            aarch64-linux-gnu-neoverse-n1
-            aarch64-linux-gnu-rpi4
-            x86_64-macos
-            x86_64-macos-haswell
-            aarch64-macos-m1
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts
-
-          for target in $RELEASE_TARGETS; do
-            src="zig-out/release/${target}"
-            if [ ! -d "$src" ]; then
-              echo "Warning: target ${target} missing, skipping"
-              continue
-            fi
-
-            out_dir="artifacts/${target}"
-            mkdir -p "$out_dir"
-
-            for bin in flooc floos; do
-              if [ -f "$src/${bin}.exe" ]; then
-                cp "$src/${bin}.exe" "$out_dir/${bin}.exe"
-              elif [ -f "$src/${bin}" ]; then
-                cp "$src/${bin}" "$out_dir/${bin}"
-              else
-                echo "Warning: $bin not found for ${target}"
-              fi
-            done
-
-            cp README.md "$out_dir/"
-            cp LICENSE "$out_dir/"
-            mkdir -p "$out_dir/configs"
-            cp configs/*.toml "$out_dir/configs/"
-            cp CHANGELOG.md "$out_dir/" 2>/dev/null || true
-
-            if [[ "$target" == *"windows"* ]]; then
-              (cd artifacts && zip -rq "floo-${target}.zip" "${target}")
-            else
-              (cd artifacts && tar czf "floo-${target}.tar.gz" "${target}")
-            fi
+          (cd release-assets && sha256sum --check SHA256SUMS && bash -n PKGBUILD && ruby -c floo.rb)
+          export FLOO_ASSETS="$PWD/release-assets"
+          version=$(awk -F'"' '/\.version =/ {print $2}' build.zig.zon)
+          ./packaging/build-deb.sh "$version"
+          ./packaging/build-snap.sh "$version" --prepare-only
+          for bin in flooc floos; do
+            "./packaging/build-snap/payload/bin/$bin" --version
           done
-
-          echo "Created release payloads:"
-          ls -lh artifacts
-
-      - name: Upload release packages
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-packages
-          path: artifacts
+          path: release-assets/
+          compression-level: 0
+          if-no-files-found: error
 
-  release:
-    name: Create GitHub Release
+  publish:
     runs-on: ubuntu-latest
-    needs: cross-compile
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    if: inputs.nightly || startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Verify version matches tag
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-packages
+          path: release-assets
+      - name: Publish archives and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY: ${{ inputs.nightly }}
         run: |
-          # Extract version from build.zig.zon
-          VERSION=$(grep -oP '\.version = "\K[^"]+' build.zig.zon)
-          # Extract version from git tag (remove 'v' prefix)
-          TAG_VERSION=${GITHUB_REF#refs/tags/v}
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          Install flooc and floos from this build. Replace the credentials
+          in both configs and run --check on each machine. Run floos --doctor
+          before starting the relay. Once the relay is running, run
+          flooc --doctor and start the client.
 
-          echo "build.zig.zon version: $VERSION"
-          echo "Git tag version: $TAG_VERSION"
-
-          if [ "$VERSION" != "$TAG_VERSION" ]; then
-            echo "ERROR: Version mismatch!"
-            echo "   build.zig.zon has version '$VERSION'"
-            echo "   Git tag is 'v$TAG_VERSION'"
-            echo ""
-            echo "Please update build.zig.zon to version \"$TAG_VERSION\" before creating this release."
-            exit 1
+          See the included README for setup. SHA256SUMS lists the archive hashes.
+          NOTES
+          echo "Built from $GITHUB_SHA" >> notes.md
+          if [[ $NIGHTLY = true ]]; then
+            if gh release view nightly >/dev/null 2>&1; then
+              gh release delete nightly --yes --cleanup-tag
+            fi
+            gh release create nightly --target "$GITHUB_SHA" --prerelease \
+              --title "Nightly build $(date -u +%F)" --notes-file notes.md release-assets/*.tar.gz release-assets/SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --notes-file notes.md release-assets/*
           fi
 
-          echo "Version match confirmed: $VERSION"
+  apt:
+    needs: publish
+    if: github.repository == 'YUX/floo' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/publish-apt.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets:
+      APT_REPO_TOKEN: ${{ secrets.APT_REPO_TOKEN }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
-
-      - name: Prepare release assets
-        run: |
-          mkdir -p release-assets
-          find release-artifacts -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} release-assets/ \;
-          ls -lh release-assets/
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
-        with:
-          files: release-assets/*.tar.gz
-          draft: false
-          prerelease: false
-          generate_release_notes: true
-          body: |
-            ## Floo ${{ github.ref_name }}
-
-            **High-throughput tunneling in Zig - Zero dependencies, maximum performance**
-
-            ### Protocol v2
-            - Encrypted frames carry an explicit seq bound as AEAD AAD (`length || seq`)
-            - `ServiceId` is u32; no 0.2.x wire interop
-            - 9 AEAD ciphers plus `cipher=none` (PSK still required)
-
-            ### Key Features
-            - Noise XX + PSK authentication
-            - Multi-service multiplexing
-            - Parallel tunnels with round-robin load balancing (1–64)
-            - Proxy support (SOCKS5 + HTTP CONNECT)
-            - Heartbeat supervision & auto-reconnect
-            - Built-in diagnostics (`--doctor`, `--ping`)
-            - Per-service token authentication
-            - Example configs in `configs/*.toml`
-
-            ### Installation
-
-            **Choose your platform:**
-
-            | Platform | Download | CPU Optimization |
-            |----------|----------|------------------|
-            | **Linux x86_64 (glibc)** | `floo-x86_64-linux-gnu.tar.gz` | Generic compatibility |
-            | **Linux x86_64 (Haswell+)** | `floo-x86_64-linux-gnu-haswell.tar.gz` | AES-NI/BMI2 tuned |
-            | **Linux x86_64 (static)** | `floo-x86_64-linux-musl.tar.gz` | Works on Alpine / scratch containers |
-            | **Linux ARM64 (generic)** | `floo-aarch64-linux-gnu.tar.gz` | ARM servers, Jetson |
-            | **Linux ARM64 (Neoverse)** | `floo-aarch64-linux-gnu-neoverse-n1.tar.gz` | Graviton / Ampere instances |
-            | **Linux ARM64 (Raspberry Pi 4/5)** | `floo-aarch64-linux-gnu-rpi4.tar.gz` | Tuned for Cortex-A72 |
-            | **macOS Intel** | `floo-x86_64-macos.tar.gz` | macOS 11+ universal baseline |
-            | **macOS Intel (Haswell+)** | `floo-x86_64-macos-haswell.tar.gz` | Best perf on 2013+ Macs |
-            | **macOS Apple Silicon** | `floo-aarch64-macos-m1.tar.gz` | M1/M2/M3/M4 with ARMv8 crypto |
-
-            **Recommended:** Optimized builds provide significantly better crypto performance (3-5x faster encryption).
-
-            **Raspberry Pi users:** Use the `aarch64-linux-gnu-rpi4` variant to avoid illegal instruction errors on Pi 4/5.
-
-            **Extract and use:**
-            ```bash
-            tar xzf floo-*.tar.gz   # or unzip floo-*.zip on Windows
-            cd floo-*/
-            ./flooc --version
-            ./floos --version
-            ```
-
-            ### Quick Start
-
-            See the [README](https://github.com/${{ github.repository }}) for complete documentation including:
-            - Configuration guide
-            - CLI reference
-            - Performance tuning
-            - Proxy setup
-            - Troubleshooting
-
-            ### Security Note
-
-            Before production use:
-            1. Replace placeholder PSK and tokens in config files
-            2. Run `--doctor` diagnostics to validate setup
-            3. Use AEGIS-128L or AES-256-GCM cipher (never "none")
-
-            ---
-
-            **Built with Zig**
+  snap:
+    needs: publish
+    if: github.repository == 'YUX/floo' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/publish-snap.yml
+    with:
+      version: ${{ github.ref_name }}
+      publish: true
+    secrets:
+      SNAPCRAFT_TOKEN: ${{ secrets.SNAPCRAFT_TOKEN }}

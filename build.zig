@@ -15,9 +15,7 @@ fn configureCpuModel(target_label: []const u8, query: *std.Target.Query, cpu_nam
     }
 
     const arch = query.cpu_arch orelse builtin.target.cpu.arch;
-    const parsed = std.Target.Cpu.Arch.parseCpuModel(arch, cpu_name) catch |err| switch (err) {
-        error.UnknownCpuModel => null,
-    };
+    const parsed = arch.parseCpuModel(cpu_name);
 
     if (parsed) |model| {
         query.cpu_model = .{ .explicit = model };
@@ -34,156 +32,21 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Read version from build.zig.zon by default, can be overridden with -Dversion
-    const build_zon_contents = @embedFile("build.zig.zon");
-    const version_start = std.mem.indexOf(u8, build_zon_contents, ".version = \"") orelse {
-        @panic("Could not find .version in build.zig.zon");
-    };
-    const version_value_start = version_start + ".version = \"".len;
-    const version_end = std.mem.indexOfPos(u8, build_zon_contents, version_value_start, "\"") orelse {
-        @panic("Could not parse .version in build.zig.zon");
-    };
-    const default_version_string = build_zon_contents[version_value_start..version_end];
-    const version_option = b.option([]const u8, "version", "Version string reported by --version") orelse default_version_string;
-    const build_options = b.addOptions();
-    build_options.addOption([]const u8, "version", version_option);
+    const manifest = @import("build.zig.zon");
+    const version = b.option([]const u8, "version", "Version string for --version and handshake") orelse manifest.version;
+    const dispatch = b.option(bool, "cpu_dispatch", "Enable runtime AES selection for portable binaries") orelse true;
+    const platform = Platform.init(b, target, optimize, version, dispatch);
 
-    // Server executable: floos
-    const server = b.addExecutable(.{
-        .name = "floos",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/server.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    server.root_module.addOptions("build_options", build_options);
-    server.root_module.strip = true;
-    b.installArtifact(server);
-
-    // Client executable: flooc
-    const client = b.addExecutable(.{
-        .name = "flooc",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/client.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    client.root_module.addOptions("build_options", build_options);
-    client.root_module.strip = true;
-    b.installArtifact(client);
-
-    // Run server
-    const run_server = b.step("server", "Run the tunnel server (floos)");
-    const server_cmd = b.addRunArtifact(server);
-    server_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        server_cmd.addArgs(args);
+    inline for (apps) |app| {
+        const exe = platform.executable(b, app);
+        b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        run.addPassthruArgs();
+        b.step(app.role, "Run " ++ app.name).dependOn(&run.step);
     }
-    run_server.dependOn(&server_cmd.step);
 
-    // Run client
-    const run_client = b.step("client", "Run the tunnel client (flooc)");
-    const client_cmd = b.addRunArtifact(client);
-    client_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        client_cmd.addArgs(args);
-    }
-    run_client.dependOn(&client_cmd.step);
-
-    // Tests
-    const protocol_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/protocol.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    protocol_tests.root_module.addOptions("build_options", build_options);
-
-    const config_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/config.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    config_tests.root_module.addOptions("build_options", build_options);
-
-    const noise_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/noise.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    noise_tests.root_module.addOptions("build_options", build_options);
-
-    const proxy_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/proxy.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    proxy_tests.root_module.addOptions("build_options", build_options);
-
-    const udp_session_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/udp_session.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    udp_session_tests.root_module.addOptions("build_options", build_options);
-
-    const common_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/common.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    common_tests.root_module.addOptions("build_options", build_options);
-
-    const tunnel_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/tunnel.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    tunnel_tests.root_module.addOptions("build_options", build_options);
-
-    const stream_table_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/stream_table_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    stream_table_tests.root_module.addOptions("build_options", build_options);
-
-    const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&b.addRunArtifact(protocol_tests).step);
-    test_step.dependOn(&b.addRunArtifact(config_tests).step);
-    test_step.dependOn(&b.addRunArtifact(noise_tests).step);
-    test_step.dependOn(&b.addRunArtifact(proxy_tests).step);
-    test_step.dependOn(&b.addRunArtifact(udp_session_tests).step);
-    test_step.dependOn(&b.addRunArtifact(common_tests).step);
-    test_step.dependOn(&b.addRunArtifact(tunnel_tests).step);
-    test_step.dependOn(&b.addRunArtifact(stream_table_tests).step);
+    const tests = b.addTest(.{ .root_module = platform.module(b, "src/tests.zig") });
+    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
 
     // Cross-platform release matrix
     const ReleaseTarget = struct {
@@ -220,11 +83,18 @@ pub fn build(b: *std.Build) void {
             .os_tag = .linux,
             .abi = .gnu,
         }, .cpu = "neoverse_n1" },
-        .{ .name = "aarch64-linux-gnu-rpi4", .query = .{
-            .cpu_arch = .aarch64,
-            .os_tag = .linux,
-            .abi = .gnu,
-        }, .cpu = "cortex_a72" },
+        .{
+            .name = "aarch64-linux-gnu-rpi4",
+            .query = .{
+                // BCM2711 omits the optional crypto extensions enabled by
+                // Zig's generic Cortex-A72 model. Keep the remaining CPU tuning.
+                .cpu_features_sub = std.Target.aarch64.featureSet(&.{ .crypto, .aes, .sha2 }),
+                .cpu_arch = .aarch64,
+                .os_tag = .linux,
+                .abi = .gnu,
+            },
+            .cpu = "cortex_a72",
+        },
         .{ .name = "x86_64-macos", .query = .{
             .cpu_arch = .x86_64,
             .os_tag = .macos,
@@ -251,38 +121,92 @@ pub fn build(b: *std.Build) void {
         }
 
         const resolved_target = b.resolveTargetQuery(target_query);
-        const server_name = "floos";
-        const client_name = "flooc";
-        const dest_dir = b.pathJoin(&.{ "release", cfg.name });
-
-        const server_release = b.addExecutable(.{
-            .name = server_name,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/server.zig"),
-                .target = resolved_target,
-                .optimize = .ReleaseFast,
-                .link_libc = true,
-            }),
-        });
-        server_release.root_module.addOptions("build_options", build_options);
-        const client_release = b.addExecutable(.{
-            .name = client_name,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/client.zig"),
-                .target = resolved_target,
-                .optimize = .ReleaseFast,
-                .link_libc = true,
-            }),
-        });
-        client_release.root_module.addOptions("build_options", build_options);
-        server_release.root_module.strip = true;
-        client_release.root_module.strip = true;
-
-        release_step.dependOn(&b.addInstallArtifact(server_release, .{
-            .dest_dir = .{ .override = .{ .custom = dest_dir } },
-        }).step);
-        release_step.dependOn(&b.addInstallArtifact(client_release, .{
-            .dest_dir = .{ .override = .{ .custom = dest_dir } },
-        }).step);
+        const release = Platform.init(b, resolved_target, .fast, version, dispatch);
+        const dest = b.pathJoin(&.{ "release", cfg.name });
+        inline for (apps) |app| {
+            const exe = release.executable(b, app);
+            release_step.dependOn(&b.addInstallArtifact(exe, .{
+                .dest_dir = .{ .override = .{ .custom = dest } },
+            }).step);
+        }
     }
 }
+
+const App = struct { name: []const u8, role: []const u8 };
+const apps = [_]App{
+    .{ .name = "floos", .role = "server" },
+    .{ .name = "flooc", .role = "client" },
+};
+
+/// The client, server and tests share the same target and crypto object.
+const Platform = struct {
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    options: *std.Build.Step.Options,
+    accelerator: ?*std.Build.Step.Compile,
+
+    fn init(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, version: []const u8, dispatch: bool) Platform {
+        const options = b.addOptions();
+        const accelerator = if (dispatch) aesObject(b, target, optimize) else null;
+        options.addOption([]const u8, "version", version);
+        options.addOption(bool, "runtime_aes", accelerator != null);
+        return .{ .target = target, .optimize = optimize, .options = options, .accelerator = accelerator };
+    }
+
+    fn module(self: Platform, b: *std.Build, path: []const u8) *std.Build.Module {
+        const root = b.createModule(.{
+            .root_source_file = b.path(path),
+            .target = self.target,
+            .optimize = self.optimize,
+            .link_libc = true,
+        });
+        root.addOptions("build_options", self.options);
+        if (self.accelerator) |obj| root.addObject(obj);
+        return root;
+    }
+
+    fn executable(self: Platform, b: *std.Build, comptime app: App) *std.Build.Step.Compile {
+        const root = self.module(b, "src/" ++ app.role ++ ".zig");
+        root.strip = self.optimize == .fast or self.optimize == .small;
+        return b.addExecutable(.{ .name = app.name, .root_module = root });
+    }
+
+    /// Only the AEAD entry point may use additional CPU instructions.
+    /// Respect explicit exclusions, including those of the Pi 4 build.
+    fn aesObject(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) ?*std.Build.Step.Compile {
+        const cpu = target.result.cpu;
+        const os = target.result.os.tag;
+        const excluded = target.query.cpu_features_sub;
+        var query = target.query;
+        const features = switch (cpu.arch) {
+            .aarch64 => blk: {
+                if (os != .linux or cpu.has(.aarch64, .aes) or
+                    std.Target.aarch64.featureSetHasAny(excluded, .{ .aes, .crypto })) return null;
+                break :blk std.Target.aarch64.featureSet(&.{.aes});
+            },
+            .x86_64 => blk: {
+                const required = .{ .aes, .avx, .pclmul };
+                if ((os != .linux and os != .macos) or std.Target.x86.featureSetHasAll(cpu.features, required) or
+                    std.Target.x86.featureSetHasAny(excluded, required)) return null;
+                break :blk std.Target.x86.featureSet(&.{ .aes, .avx, .pclmul });
+            },
+            else => return null,
+        };
+        query.cpu_model = .baseline;
+        query.cpu_features_add = features;
+        query.cpu_features_sub = .empty;
+        const obj = b.addObject(.{
+            .name = "floo-aes",
+            .use_llvm = true,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/accelerated.zig"),
+                .target = b.resolveTargetQuery(query),
+                .optimize = optimize,
+                .link_libc = true,
+                .pic = true,
+            }),
+        });
+        obj.lto = .none;
+        return obj;
+    }
+};

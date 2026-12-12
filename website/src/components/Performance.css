@@ -12,7 +12,9 @@
 
 .benchmark-chart {
   max-width: 900px;
-  margin: 0 auto 4rem;
+  margin: 0 auto;
+  color: var(--text-secondary);
+  line-height: 1.6;
   background: var(--bg-tertiary);
   border: 1px solid rgba(0, 243, 255, 0.2);
   border-radius: 16px;
@@ -23,12 +25,9 @@
   margin-bottom: 2.5rem;
 }
 
-.benchmark-row:last-child {
-  margin-bottom: 0;
-}
-
 .benchmark-label {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 0.75rem;
@@ -48,7 +47,8 @@
 }
 
 .benchmark-bar-container {
-  height: 60px;
+  height: 1rem;
+  margin-bottom: .5rem;
   background: var(--bg-secondary);
   border-radius: 8px;
   overflow: hidden;
@@ -57,71 +57,11 @@
 
 .benchmark-bar {
   height: 100%;
-  transition: width 1.5s cubic-bezier(0.65, 0, 0.35, 1);
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding-right: 1rem;
-  position: relative;
+  background: linear-gradient(90deg, var(--accent-purple), var(--accent-cyan));
 }
 
-.winner-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  background: rgba(0, 0, 0, 0.5);
-  border-radius: 20px;
-  font-size: 0.875rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  backdrop-filter: blur(10px);
-}
-
-.comparison-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 2rem;
-  max-width: 900px;
-  margin: 0 auto;
-}
-
-.comparison-card {
-  background: linear-gradient(135deg, var(--bg-tertiary) 0%, var(--bg-secondary) 100%);
-  border: 1px solid rgba(0, 243, 255, 0.2);
-  border-radius: 12px;
-  padding: 2rem;
-  text-align: center;
-  transition: all 0.3s ease;
-}
-
-.comparison-card:hover {
-  border-color: var(--accent-cyan);
-  box-shadow: var(--glow-cyan);
-  transform: translateY(-5px);
-}
-
-.comparison-icon {
-  font-size: 3rem;
-  margin-bottom: 1rem;
-  filter: drop-shadow(0 0 10px rgba(0, 243, 255, 0.5));
-}
-
-.comparison-title {
-  font-size: 2rem;
-  font-weight: 800;
-  background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  margin-bottom: 0.5rem;
-}
-
-.comparison-subtitle {
-  font-size: 0.875rem;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+.benchmark-chart a {
+  color: var(--accent-cyan);
 }
 
 @media (max-width: 768px) {
@@ -135,9 +75,5 @@
 
   .benchmark-value {
     font-size: 1.125rem;
-  }
-
-  .comparison-grid {
-    grid-template-columns: 1fr;
   }
 }

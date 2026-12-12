@@ -1,21 +1,22 @@
-# Multi-Client Load Balancing
+# Share reverse connections between two sites
 
-Run multiple flooc instances that advertise the **same reverse service name** to
-share incoming traffic. floos round-robins new connections across the tunnels.
+Use one relay and two trusted clients serving the same application. The relay
+assigns new reverse TCP connections round-robin across established tunnels.
+Each client here uses exactly one tunnel. Distribution is per tunnel, so a
+site with more tunnels would receive more connections.
 
-## Files
+1. Follow the [shared setup](../) with the same PSK and token for the relay
+   and both clients. Replace the two private origin addresses as needed.
+2. Start `./floos floos.toml` on the relay.
+3. Start `./flooc flooc-site-a.toml` at Site A and
+   `./flooc flooc-site-b.toml` at Site B.
+4. On the relay, open a fresh connection for each request and inspect both
+   origin logs. Reusing one HTTP connection would test only one site.
 
-- `floos.toml` – publishes `webcluster` on port 8080.
-- `flooc-site-a.toml` – forwards traffic to Site A origin (`10.0.1.10:8080`).
-- `flooc-site-b.toml` – forwards traffic to Site B origin (`10.0.2.10:8080`).
+```sh
+for i in 1 2 3 4; do curl -fsS http://127.0.0.1:8080/; done
+```
 
-## How to use
-
-1. Start floos on the public server.
-2. Start flooc on Site A and Site B (can be different geographic regions).
-3. Each client leaves `num_tunnels = 0`, so Floo opens one tunnel per CPU core
-   (set an explicit value if you need to cap fan-out).
-4. When users hit `http://YOUR_SERVER_IP:8080`, Floo rotates connections between
-   Site A and Site B tunnels.
-
-Add or remove clients at will—just keep the `[reverse_services]` name identical.
+Every connected client needs a working `webcluster` target. Reverse forwarding
+has no per-service registration, backend health checks or session affinity.
+Existing connections end if their assigned tunnel disconnects.

@@ -1,7 +1,7 @@
 {
   "version": "0.3.0",
   "metric": "receiver_sum",
-  "source": "/tmp/floo-bench-0.3/results.json",
+  "source": "results.json",
   "created_at": "2026-08-19T11:44:32Z",
   "meta": {
     "version": "0.3.0",
@@ -43,10 +43,8 @@
       "tunnels": 1,
       "bandwidth": "2G"
     },
-    "host": "proYUX.local",
     "uname": "Darwin 27.0.0 arm64",
     "started_at": "2026-08-19T10:55:36Z",
-    "bench_dir": "/tmp/floo-bench-0.3",
     "finished_at": "2026-08-19T11:44:32Z"
   },
   "cells": [
@@ -2322,7 +2320,6 @@
       "tunnels": 10,
       "repeat": 1,
       "status": "ok",
-      "dump": "/tmp/floo-bench-0.3/profiles/none.dump.txt",
       "client_encrypt_total_ns": null,
       "client_encrypt_calls": null,
       "client_encrypt_avg_ns": null,
@@ -2341,7 +2338,6 @@
       "tunnels": 10,
       "repeat": 1,
       "status": "ok",
-      "dump": "/tmp/floo-bench-0.3/profiles/aes128gcm.dump.txt",
       "client_encrypt_total_ns": 1409820000,
       "client_encrypt_calls": 144101,
       "client_encrypt_avg_ns": 9783,
@@ -2360,7 +2356,6 @@
       "tunnels": 10,
       "repeat": 1,
       "status": "ok",
-      "dump": "/tmp/floo-bench-0.3/profiles/aes256gcm.dump.txt",
       "client_encrypt_total_ns": 1478248000,
       "client_encrypt_calls": 148835,
       "client_encrypt_avg_ns": 9932,
@@ -2379,7 +2374,6 @@
       "tunnels": 10,
       "repeat": 1,
       "status": "ok",
-      "dump": "/tmp/floo-bench-0.3/profiles/aegis128l.dump.txt",
       "client_encrypt_total_ns": 456361000,
       "client_encrypt_calls": 147992,
       "client_encrypt_avg_ns": 3083,
@@ -2398,7 +2392,6 @@
       "tunnels": 10,
       "repeat": 1,
       "status": "ok",
-      "dump": "/tmp/floo-bench-0.3/profiles/chacha20poly1305.dump.txt",
       "client_encrypt_total_ns": 16116479000,
       "client_encrypt_calls": 37972,
       "client_encrypt_avg_ns": 424430,

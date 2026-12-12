@@ -49,11 +49,10 @@
   box-shadow: var(--glow-cyan);
 }
 
-.recommended-badge {
-  display: block;
-  font-size: 0.75rem;
-  color: var(--accent-yellow);
-  margin-top: 0.5rem;
+.platform-selector p {
+  color: var(--text-secondary);
+  line-height: 1.6;
+  margin-bottom: 1.5rem;
 }
 
 .code-block-container {

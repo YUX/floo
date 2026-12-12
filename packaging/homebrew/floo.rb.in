@@ -1,0 +1,27 @@
+class Floo < Formula
+  desc "TCP and UDP tunneling client and server written in Zig"
+  homepage "https://github.com/YUX/floo"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  depends_on :macos
+
+  if Hardware::CPU.arm?
+    url "https://github.com/YUX/floo/releases/download/v@VERSION@/floo-aarch64-macos-m1.tar.gz"
+    sha256 "@aarch64-macos-m1@"
+  else
+    url "https://github.com/YUX/floo/releases/download/v@VERSION@/floo-x86_64-macos.tar.gz"
+    sha256 "@x86_64-macos@"
+  end
+
+  def install
+    bin.install "flooc", "floos"
+    doc.install "README.md", "LICENSE"
+    (pkgshare/"examples").install Dir["configs/*.toml"]
+  end
+
+  test do
+    system "#{bin}/flooc", "--version"
+    system "#{bin}/floos", "--version"
+  end
+end

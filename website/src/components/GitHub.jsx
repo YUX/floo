@@ -6,17 +6,21 @@ export default function GitHub() {
   const [latestRelease, setLatestRelease] = useState(null)
 
   useEffect(() => {
-    // Fetch repository data
-    fetch('https://api.github.com/repos/YUX/floo')
-      .then(res => res.json())
-      .then(data => setRepoData(data))
-      .catch(err => console.error('Failed to fetch repo data:', err))
+    const controller = new AbortController()
+    async function fetchData(path, receive) {
+      try {
+        const response = await fetch(`https://api.github.com/repos/YUX/floo${path}`, {
+          signal: controller.signal,
+        })
+        if (response.ok) receive(await response.json())
+      } catch (err) {
+        if (!controller.signal.aborted) console.warn('GitHub data unavailable', err)
+      }
+    }
 
-    // Fetch latest release
-    fetch('https://api.github.com/repos/YUX/floo/releases/latest')
-      .then(res => res.json())
-      .then(data => setLatestRelease(data))
-      .catch(err => console.error('Failed to fetch release data:', err))
+    fetchData('', setRepoData)
+    fetchData('/releases/latest', setLatestRelease)
+    return () => controller.abort()
   }, [])
 
   return (
@@ -40,7 +44,7 @@ export default function GitHub() {
                 </div>
                 <div className="stat-item">
                   <div className="stat-value">{repoData.open_issues_count?.toLocaleString() || 0}</div>
-                  <div className="stat-label">Issues</div>
+                  <div className="stat-label">Issues &amp; PRs</div>
                 </div>
               </div>
               <a href="https://github.com/YUX/floo" target="_blank" rel="noopener noreferrer" className="card-link">
@@ -63,7 +67,7 @@ export default function GitHub() {
                   })}
                 </div>
               </div>
-              <a href={latestRelease.html_url} target="_blank" rel="noopener noreferrer" className="card-link">
+              <a href="https://github.com/YUX/floo/releases/latest" target="_blank" rel="noopener noreferrer" className="card-link">
                 View Release →
               </a>
             </div>

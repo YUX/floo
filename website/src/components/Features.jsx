@@ -4,53 +4,48 @@ export default function Features() {
   const features = [
     {
       icon: '⭐',
-      title: 'Zero Dependencies',
-      description: 'Built with only Zig stdlib. No external dependencies, supply chain, or security vulnerabilities.'
+      title: 'Build from source',
+      description: `Build both executables with Zig ${__ZIG_VERSION__}, the standard library and libc.`
     },
     {
       icon: '🔐',
-      title: 'Noise Protocol',
-      description: 'Secure authentication with Noise XX + PSK. Choose from 9 AEAD ciphers plus cipher=none (PSK still required).'
+      title: 'Encrypted by default',
+      description: 'Use a shared secret to authenticate the tunnel. The default transport cipher is AEGIS-128L.'
     },
     {
       icon: '🚀',
       title: 'Multiplexing',
-      description: 'Expose multiple services through a single tunnel connection with intelligent routing.'
+      description: 'Route connections to several named services over one tunnel.'
     },
     {
       icon: '⚡',
-      title: 'Parallel Tunnels',
-      description: '1–64 parallel tunnels. Automatically matches your CPU cores and pins tunnel threads for maximum throughput.'
-    },
-    {
-      icon: '📈',
-      title: 'Live Metrics',
-      description: 'Emit per-tunnel throughput and crypto timing with a single SIGUSR1—no extra agent required.'
+      title: 'Parallel tunnels',
+      description: 'Set a tunnel count or let the client choose based on CPU count.'
     },
     {
       icon: '🌐',
-      title: 'Proxy Support',
+      title: 'Proxy support',
       description: 'Connect through SOCKS5 or HTTP CONNECT proxies for network flexibility.'
     },
     {
       icon: '💓',
-      title: 'Auto-Reconnect',
-      description: 'Heartbeat supervision with automatic reconnection. Never lose your tunnel.'
+      title: 'Automatic reconnection',
+      description: 'Heartbeats help the client detect a stalled connection and reconnect.'
     },
     {
       icon: '📝',
-      title: 'Config Management',
-      description: 'Tweak TOML configs and restart floos/flooc to apply changes while we rework live reload.'
+      title: 'Configuration',
+      description: 'Give each service a name and address on both peers. Restart the programs to apply changes.'
     },
     {
       icon: '📊',
-      title: 'Built-in Diagnostics',
-      description: 'Debug with --doctor and --ping commands. Troubleshooting made easy.'
+      title: 'Built-in diagnostics',
+      description: 'Validate files offline with --check. Use --doctor to check ports and targets, or flooc --ping to time a relay handshake.'
     },
     {
       icon: '🎯',
-      title: 'Token Auth',
-      description: 'Per-service token authentication for fine-grained access control.'
+      title: 'Service tokens',
+      description: 'Use a default token or assign separate tokens to forward TCP and UDP services.'
     }
   ]
 
@@ -61,7 +56,7 @@ export default function Features() {
 
         <div className="features-grid">
           {features.map((feature, index) => (
-            <div key={index} className="feature-card" style={{ animationDelay: `${index * 0.1}s` }}>
+            <div key={feature.title} className="feature-card" style={{ animationDelay: `${index * 0.1}s` }}>
               <div className="feature-icon">{feature.icon}</div>
               <h3 className="feature-title">{feature.title}</h3>
               <p className="feature-description">{feature.description}</p>

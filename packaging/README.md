@@ -1,321 +1,61 @@
-# Floo Package Manager Configurations
+# Packaging Floo
 
-This directory contains package manager configurations for distributing Floo.
+Run these commands from the repository root. Packages contain both programs. Upgrade both peers together. The recipes here describe the current tree, and older releases may have a different layout or protocol.
 
-## Homebrew (macOS)
+## Release archives
 
-### Option 1: Homebrew Tap (Recommended for ongoing releases)
+Build with Zig 0.17.1 and package with Python 3.9 or later. Start with a fresh output directory.
 
-1. **Create a tap repository** (one-time setup):
-   ```bash
-   # Create a new GitHub repo named "homebrew-floo"
-   # Repository URL will be: https://github.com/YUX/homebrew-floo
-   ```
-
-2. **Populate the tap**:
-   ```bash
-   git clone https://github.com/YUX/homebrew-floo
-   cd homebrew-floo
-   mkdir -p Formula
-   cp packaging/homebrew/floo.rb Formula/
-   git add Formula/floo.rb
-   git commit -m "Add Floo formula"
-   git push
-   ```
-
-3. **Update SHA256 checksums** after each release:
-   ```bash
-   # Download release artifacts
-   wget https://github.com/YUX/floo/releases/download/v0.3.0/floo-aarch64-macos-m1.tar.gz
-   wget https://github.com/YUX/floo/releases/download/v0.3.0/floo-x86_64-macos-haswell.tar.gz
-
-   # Calculate checksums
-   shasum -a 256 floo-aarch64-macos-m1.tar.gz
-   shasum -a 256 floo-x86_64-macos-haswell.tar.gz
-
-   # Update Formula/floo.rb with the checksums
-   ```
-
-4. **Users install with**:
-   ```bash
-   brew tap YUX/floo
-   brew install floo
-   ```
-
-### Option 2: Homebrew Core (More exposure, stricter requirements)
-
-Submit a PR to [homebrew-core](https://github.com/Homebrew/homebrew-core):
-- Requires notable project (1000+ stars or significant usage)
-- Must meet [formula requirements](https://docs.brew.sh/Acceptable-Formulae)
-- See [Contributing Guide](https://docs.brew.sh/How-To-Open-a-Homebrew-Pull-Request)
-
-## AUR (Arch Linux)
-
-### Publishing to AUR
-
-1. **Set up AUR account** (one-time):
-   - Create account at https://aur.archlinux.org/register
-   - Add SSH key to your AUR account
-   - Configure git: `git config --global user.name "Your Name"`
-
-2. **Clone the AUR package repository**:
-   ```bash
-   git clone ssh://aur@aur.archlinux.org/floo.git floo-aur
-   cd floo-aur
-   ```
-
-3. **Update package files** for each release:
-   ```bash
-   # Copy PKGBUILD
-   cp packaging/aur/PKGBUILD .
-
-   # Download release artifacts to calculate checksums
-   wget https://github.com/YUX/floo/releases/download/v0.3.0/floo-x86_64-linux-gnu-haswell.tar.gz
-   wget https://github.com/YUX/floo/releases/download/v0.3.0/floo-aarch64-linux-gnu.tar.gz
-
-   # Calculate checksums
-   sha256sum floo-x86_64-linux-gnu-haswell.tar.gz
-   sha256sum floo-aarch64-linux-gnu.tar.gz
-
-   # Update PKGBUILD with checksums and version
-
-   # Generate .SRCINFO
-   makepkg --printsrcinfo > .SRCINFO
-
-   # Commit and push
-   git add PKGBUILD .SRCINFO
-   git commit -m "Update to version 0.3.0"
-   git push
-   ```
-
-4. **Users install with**:
-   ```bash
-   yay -S floo
-   # or
-   paru -S floo
-   ```
-
-### Testing AUR Package Locally
-
-```bash
-cd packaging/aur
-makepkg -si  # Build and install locally
+```sh
+zig build release-all
+./packaging/package-release.py zig-out/release zig-out/assets
+(cd zig-out/assets && shasum -a 256 -c SHA256SUMS)
 ```
 
-## Other Package Managers
+The packager checks the complete set of [targets](targets.json) and both executables per target. Each `floo-<target>.tar.gz` contains a `<target>/` directory with binaries, documentation and template configs. Links to source files use the build commit in GitHub Actions and `main` for local packaging. A SHA-256 manifest can detect changes relative to a trusted copy of that manifest.
 
-### Nix/NixOS
+To try an archive, extract it and enter the directory containing both binaries. For example, on an ARM64 Linux host run
 
-Create a derivation in `nixpkgs`:
-- Fork [nixpkgs](https://github.com/NixOS/nixpkgs)
-- Add derivation to `pkgs/by-name/fl/floo/package.nix`
-- Submit PR
-
-### APT (Debian/Ubuntu)
-
-#### Option 1: Automated Publishing (Recommended)
-
-Use the included scripts and GitHub Actions to automatically build and publish .deb packages.
-
-**One-time setup:**
-
-1. **Create APT repository** (GitHub Pages):
-   ```bash
-   # Create a new GitHub repo named "floo-apt"
-   # Enable GitHub Pages (Settings → Pages → Branch: main)
-   ```
-
-2. **Add repository secret**:
-   - Go to your main repo Settings → Secrets → Actions
-   - Add `APT_REPO_TOKEN` with a personal access token (repo write permissions)
-
-3. **Configure workflow**:
-   - Edit `.github/workflows/publish-apt.yml`
-   - Update repository name if needed (line 63)
-
-**For each release:**
-
-The workflow automatically runs when you create a GitHub release. You can also trigger manually:
-```bash
-# Via GitHub Actions UI or CLI
-gh workflow run publish-apt.yml -f version=0.3.0
+```sh
+tar -xzf zig-out/assets/floo-aarch64-linux-gnu.tar.gz -C zig-out
+cd zig-out/aarch64-linux-gnu
+./floos --version
+./flooc --version
 ```
 
-**Users install with:**
-```bash
-curl -fsSL https://yux.github.io/floo-apt/pubkey.gpg | sudo gpg --dearmor -o /usr/share/keyrings/floo.gpg
-echo 'deb [signed-by=/usr/share/keyrings/floo.gpg] https://yux.github.io/floo-apt stable main' | sudo tee /etc/apt/sources.list.d/floo.list
-sudo apt update
-sudo apt install floo
+Use the included README for a local test. Replace the template credentials before running `--check`. Run `floos --doctor` before starting the relay and `flooc --doctor` once the relay is ready.
+
+[Release](../.github/workflows/release.yml) runs [CI](../.github/workflows/ci.yml) on Linux and macOS before packaging. A `vX.Y.Z` tag must match [build.zig.zon](../build.zig.zon). Dispatch from a branch to build artifacts without publishing. The [nightly workflow](../.github/workflows/nightly.yml) runs the same checks on pushes to main and updates the nightly prerelease. Nightly packages stay out of the stable repositories.
+
+## Choosing a CPU target
+
+Use the archive without a CPU suffix for portable Linux installations or Intel Macs. Floo selects hardware AES for AEGIS and AES-GCM when the processor and OS support the required instructions. The portable path remains available on older machines. Both paths use Zig's standard library and interoperate on the same wire protocol. Run `flooc --check flooc.toml` or `floos --check floos.toml` on the destination host to see the selected implementation.
+
+For a portable control build on Linux, run `zig build -Doptimize=fast -Dcpu=baseline -Dcpu_dispatch=false`. The dispatch option omits the extra object. It leaves the compiler target's own features intact. For deployments on the build machine, `zig build -Doptimize=fast -Dcpu=native` targets its CPU. Distribute that build only to compatible hosts.
+
+Use the Haswell and Neoverse N1 archives only on compatible CPUs. The Raspberry Pi 4 archive retains Cortex-A72 scheduling and disables the optional Arm crypto extensions absent from [the Pi 4 BCM2711](https://forums.raspberrypi.com/viewtopic.php?t=259588). For CPUs without AES acceleration, evaluate `chacha20poly1305` with matching settings on both peers.
+
+## Homebrew and Arch Linux
+
+The packager fills [the formula](homebrew/floo.rb.in) and [PKGBUILD](aur/PKGBUILD.in) with the version and SHA-256 values for those exact archives. The generated files reference numbered GitHub releases. Use the generated `floo.rb` and `PKGBUILD` from the published release. To recompute its hashes, run `./packaging/calculate-checksums.sh vX.Y.Z` with the release tag.
+
+For a Homebrew tap, put `floo.rb` in `Formula/` and test it on macOS. For an Arch package, run `makepkg --verifysource`, `makepkg` and `makepkg --printsrcinfo > .SRCINFO` beside the generated `PKGBUILD`. Publishing either recipe is a separate maintainer action.
+
+## Debian and APT
+
+On Debian or Ubuntu install `dpkg-dev`, `apt-utils` and `curl`. The Debian and Snap scripts take a numeric version without the leading `v`. They fetch the matching release archives and `SHA256SUMS` from GitHub by default. To package the local archives above, set `FLOO_ASSETS` to their absolute directory.
+
+```sh
+version=$(awk -F'"' '/\.version =/ {print $2}' build.zig.zon)
+FLOO_ASSETS="$PWD/zig-out/assets" ./packaging/build-deb.sh "$version"
+./packaging/setup-apt-repo.sh packaging/apt-repo "$version"
+dpkg-deb --contents "packaging/build-deb/floo_${version}-1_amd64.deb"
 ```
 
-#### Option 2: Manual Publishing
+`build-deb.sh` produces baseline amd64 and arm64 packages under `packaging/build-deb/`. The second command writes new package indexes and an **unsigned** Release file, replacing stale signatures. Sign the index before distributing the repository.
 
-**Build .deb packages:**
-```bash
-cd packaging
-./build-deb.sh 0.3.0
-```
+[APT CI](../.github/workflows/publish-apt.yml) runs for numbered releases and manual dispatches. It updates `YUX/floo-apt` only when both secrets are configured. `APT_REPO_TOKEN` must have write access to that repository. `GPG_PRIVATE_KEY` must contain a signing key usable by GnuPG in batch mode. The workflow creates and verifies `InRelease`, generates a detached signature and exports the public key. Provide the signing key fingerprint to users through a separately trusted channel.
 
-This creates:
-- `build-deb/floo_0.3.0-1_amd64.deb`
-- `build-deb/floo_0.3.0-1_arm64.deb`
+## Snap
 
-**Test locally:**
-```bash
-sudo dpkg -i build-deb/floo_0.3.0-1_amd64.deb
-flooc --version
-```
-
-**Create APT repository:**
-```bash
-./setup-apt-repo.sh apt-repo 0.3.0
-```
-
-This generates a complete APT repository structure in `apt-repo/`.
-
-**Host the repository:**
-- Upload to GitHub Pages
-- Use services like [Cloudsmith](https://cloudsmith.io/) or [PackageCloud](https://packagecloud.io/) (free for open source)
-- Host on your own server
-
-#### Option 3: Submit to Debian/Ubuntu (Long-term)
-
-For official Debian/Ubuntu inclusion:
-- Requires Debian Developer or finding a sponsor
-- Package must meet [Debian Policy](https://www.debian.org/doc/debian-policy/)
-- See [Debian Maintainer Guide](https://www.debian.org/doc/manuals/maint-guide/)
-
-#### GPG Signing (Optional but Recommended)
-
-To sign your APT repository:
-
-1. **Generate GPG key:**
-   ```bash
-   gpg --full-generate-key
-   # Follow prompts, use your email
-   ```
-
-2. **Export private key for GitHub Actions:**
-   ```bash
-   gpg --armor --export-secret-keys YOUR_KEY_ID > private-key.asc
-   # Add contents as GPG_PRIVATE_KEY secret in GitHub
-   ```
-
-3. **Manual signing:**
-   ```bash
-   cd apt-repo/dists/stable
-   gpg --default-key YOUR_KEY_ID -abs -o Release.gpg Release
-   gpg --default-key YOUR_KEY_ID --clearsign -o InRelease Release
-   gpg --armor --export YOUR_KEY_ID > ../../pubkey.gpg
-   ```
-
-### Snap (Universal Linux)
-
-#### Option 1: Automated Publishing (Recommended)
-
-Use GitHub Actions to automatically build and publish Snap packages.
-
-**One-time setup:**
-
-1. **Register snap name:**
-   ```bash
-   snapcraft login
-   snapcraft register floo
-   ```
-
-2. **Export credentials:**
-   ```bash
-   snapcraft export-login --snaps=floo --channels=stable snapcraft-token.txt
-   # Add contents as SNAPCRAFT_TOKEN secret in GitHub repo
-   ```
-
-3. **Configure workflow:**
-   - The workflow `.github/workflows/publish-snap.yml` is already configured
-   - It runs automatically on each release
-
-**For each release:**
-
-Workflow automatically builds and publishes when you create a GitHub release.
-
-**Users install with:**
-```bash
-sudo snap install floo
-```
-
-#### Option 2: Manual Building and Publishing
-
-**Build locally:**
-```bash
-cd packaging
-./build-snap.sh 0.3.0
-```
-
-**Test locally:**
-```bash
-sudo snap install ../snap/floo_0.3.0_amd64.snap --dangerous
-floo.flooc --version
-floo.floos --version
-```
-
-**Publish manually:**
-```bash
-cd snap
-snapcraft login
-snapcraft upload floo_0.3.0_amd64.snap --release=stable
-```
-
-#### Architecture Support
-
-- **amd64** - Uses Haswell-optimized x86_64 build
-- **arm64** - Uses baseline aarch64 build
-
-#### Snap Features
-
-- Strict confinement for security
-- Both `flooc` and `floos` included
-- Commands: `floo.flooc` and `floo.floos`
-- Service mode for `floos` (can run as daemon)
-- Example configs in `/snap/floo/current/share/doc/floo/examples/`
-
-See [snap/README.md](snap/README.md) for detailed usage instructions.
-
-### RPM (Fedora/RHEL)
-
-Create `.spec` file for RPM packaging:
-- Use `rpmbuild` to create RPM packages
-- Consider COPR for hosting
-
-## Release Checklist
-
-When releasing a new version:
-
-- [ ] Update version in `build.zig.zon`
-- [ ] Create git tag: `git tag v0.3.0 && git push --tags`
-- [ ] Wait for GitHub Actions to build release artifacts
-- [ ] Calculate SHA256 checksums: `./packaging/calculate-checksums.sh v0.3.0`
-- [ ] Update Homebrew formula with new version and checksums
-- [ ] Update AUR PKGBUILD with new version and checksums
-- [ ] Push to homebrew-floo tap
-- [ ] Push to AUR repository
-- [ ] APT packages build and publish automatically via GitHub Actions
-- [ ] Snap packages build and publish automatically via GitHub Actions
-- [ ] Update README.md installation instructions if needed
-
-## Calculating Checksums
-
-Use the included helper script:
-
-```bash
-./packaging/calculate-checksums.sh v0.3.0
-```
-
-Or manually:
-
-```bash
-# macOS
-shasum -a 256 floo-*.tar.gz
-
-# Linux
-sha256sum floo-*.tar.gz
-```
+See the [Snap guide](snap/README.md) for building, configuring and starting the optional server.
